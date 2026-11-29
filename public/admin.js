@@ -108,7 +108,7 @@ function renderShipments(shipments) {
       <td><span class="destination-cell"><strong>${escapeHTML(shipment.destination.city)}, ${escapeHTML(shipment.destination.country)}</strong><small>From ${escapeHTML(shipment.origin.city)}, ${escapeHTML(shipment.origin.country)}</small></span></td>
       <td><span class="status-pill ${statusClass(shipment.status)}">${escapeHTML(shipment.status)}</span></td>
       <td>${escapeHTML(dateShort(shipment.estimatedDelivery))}</td>
-      <td><button class="row-action" data-detail="${shipment._id}" aria-label="Manage shipment"><i data-lucide="arrow-up-right"></i></button></td>
+      <td><button class="row-action" data-edit="${shipment._id}" aria-label="Edit shipment" title="Edit shipment"><i data-lucide="pencil"></i> Edit</button><button class="row-action" data-detail="${shipment._id}" aria-label="Manage shipment"><i data-lucide="arrow-up-right"></i></button></td>
     </tr>`).join('');
   renderIcons();
 }
