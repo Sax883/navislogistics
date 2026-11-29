@@ -20,6 +20,7 @@ app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+app.get(['/track', '/track/:trackingId'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use('/api', async (req, res, next) => {
   try {
     await connectDatabase();

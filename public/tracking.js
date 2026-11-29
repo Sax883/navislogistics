@@ -9,6 +9,9 @@ const statusClass = status => String(status || '').toLowerCase().replace(/\s+/g,
 const renderIcons = () => window.lucide?.createIcons();
 let activeTrackingNumber = null;
 let supportRefreshTimer;
+let shipmentRefreshTimer;
+let activeShipmentUpdatedAt = null;
+let routeMapInstance = null;
 
 document.querySelector('#year').textContent = new Date().getFullYear();
 renderIcons();
@@ -48,7 +51,9 @@ trackingForm.addEventListener('submit', async event => {
   const trackingNumber = trackingForm.elements.trackingNumber.value.trim();
   if (!trackingNumber) return;
   clearTimeout(supportRefreshTimer);
+  clearTimeout(shipmentRefreshTimer);
   activeTrackingNumber = null;
+  activeShipmentUpdatedAt = null;
   trackingResult.innerHTML = '<div class="tracking-error" style="background:#fff;color:#566870;border-color:#8ba943">Looking up your shipment…</div>';
   try {
     const response = await fetch(`/api/track/${encodeURIComponent(trackingNumber)}`);
@@ -56,6 +61,7 @@ trackingForm.addEventListener('submit', async event => {
     if (!response.ok) throw new Error(data.message || 'Unable to find that shipment.');
     renderShipment(data);
     loadSupportMessages(data.trackingNumber);
+    scheduleShipmentRefresh(data.trackingNumber);
   } catch (error) {
     trackingResult.innerHTML = `<div class="tracking-error">${escapeHTML(error.message)}</div>`;
   }
@@ -70,7 +76,13 @@ function renderShipment(shipment) {
     ? eventList.slice(0, 8).map(event => `<div class="track-event"><span class="track-dot"></span><div><b>${escapeHTML(event.description)}</b><small>${escapeHTML(event.location)} · ${escapeHTML(dateTimeLabel(event.timestamp))}</small></div></div>`).join('')
     : '<div class="track-event"><span class="track-dot"></span><div><b>Shipment record created</b><small>Confirmed checkpoints will appear here.</small></div></div>';
   activeTrackingNumber = shipment.trackingNumber;
+  activeShipmentUpdatedAt = shipment.updatedAt || null;
   clearTimeout(supportRefreshTimer);
+  clearTimeout(shipmentRefreshTimer);
+  if (routeMapInstance) {
+    routeMapInstance.remove();
+    routeMapInstance = null;
+  }
 
   trackingResult.innerHTML = `
     <div class="tracking-dashboard">
@@ -111,6 +123,7 @@ function renderShipment(shipment) {
       </section>
     </div>`;
   renderIcons();
+  initializeRouteMap(shipment, events);
   document.querySelector('#support-form').addEventListener('submit', sendSupportMessage);
 }
 
@@ -123,13 +136,6 @@ function isValidCoordinate(place) {
     Number(place.longitude) >= -180 && Number(place.longitude) <= 180;
 }
 
-function mapPoint(place) {
-  return {
-    x: ((Number(place.longitude) + 180) / 360) * 1000,
-    y: ((90 - Number(place.latitude)) / 180) * 440
-  };
-}
-
 function renderRouteMap(shipment, events, latestCheckpoint) {
   const originValid = isValidCoordinate(shipment.origin);
   const destinationValid = isValidCoordinate(shipment.destination);
@@ -137,46 +143,278 @@ function renderRouteMap(shipment, events, latestCheckpoint) {
     return `<section class="route-map-card"><div class="tracking-subhead"><div><small>ROUTE OVERVIEW</small><h3>Movement map</h3></div></div><div class="map-unavailable"><i data-lucide="map-pinned"></i><p>Map locations are not set for this shipment yet.</p><small>Your operations team can add coordinates to the shipment record.</small></div></section>`;
   }
 
-  const origin = mapPoint(shipment.origin);
-  const destination = mapPoint(shipment.destination);
-  const locationEvents = events.filter(event => isValidCoordinate(event));
-  const points = [origin, ...locationEvents.map(mapPoint)];
-  const currentPoint = points[points.length - 1];
-  const route = [currentPoint, destination];
-  const progressPath = points.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
-  const remainingPath = route.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
-  const positionName = latestCheckpoint?.location || shipment.origin.city;
-
   return `
     <section class="route-map-card">
-      <div class="tracking-subhead"><div><small>ROUTE VISUALIZATION</small><h3>Shipment movement</h3></div></div>
-      <div class="route-map">
-        <svg viewBox="0 0 1000 440" role="img" aria-label="Shipment route map from ${escapeHTML(shipment.origin.city)} to ${escapeHTML(shipment.destination.city)}">
-          <defs><pattern id="map-grid" width="50" height="44" patternUnits="userSpaceOnUse"><path d="M 50 0 L 0 0 0 44" fill="none" stroke="#315066" stroke-width="1"/></pattern></defs>
-          <rect width="1000" height="440" fill="#102f46"/><rect width="1000" height="440" fill="url(#map-grid)"/>
-          <g class="map-land">
-            <path d="M91 80l32-25 45 4 25-12 42 13 32 30-7 27 24 16-9 25 15 23-25 15-24 47-31 13-27-20-26 13-21-19-20 1-24-29-34-12-5-27-26-16 13-28-12-23z"/>
-            <path d="M267 237l32 10 18 32-4 33 18 32-14 40-20 37-19-22-12-48-18-32 10-35-9-27z"/>
-            <path d="M325 67l22-16 26 11 8 25-18 17-28-9z"/>
-            <path d="M464 95l26-19 38 3 18 20 34-1 35 14 29-8 39 15 40-6 28 20-21 25-37 1-20 23-41-4-31 18-21-14-31 14-27-20-27 4-23-23-35-10-19-24z"/>
-            <path d="M489 205l39-12 43 17 26 30-13 39-22 30-17 42-29 30-22-27-3-39-21-26 12-36-16-26z"/>
-            <path d="M644 209l20-11 20 12 11 26-23 13-25-14z"/>
-            <path d="M746 295l32-18 42 8 34 29-14 31-37 5-30-14-31-13z"/>
-            <path d="M874 353l24-12 24 11-2 17-31 8z"/>
-          </g>
-          <path class="map-route-remaining" d="${remainingPath}"/>
-          <path class="map-route-progress" d="${progressPath}"/>
-          <circle class="map-origin" cx="${origin.x}" cy="${origin.y}" r="8"/>
-          <circle class="map-destination" cx="${destination.x}" cy="${destination.y}" r="8"/>
-          <g class="map-vehicle" transform="translate(${currentPoint.x},${currentPoint.y})" aria-label="Last confirmed checkpoint: ${escapeHTML(positionName)}">
-            <circle r="19"/><path d="M-11 5v-9h12l5 4h5v5h-2a3 3 0 0 1-6 0h-6a3 3 0 0 1-6 0h-2zm12-7v4h7v-2h-4l-3-2zm-9 6a1.4 1.4 0 1 0 2.8 0 1.4 1.4 0 0 0-2.8 0zm12 0a1.4 1.4 0 1 0 2.8 0 1.4 1.4 0 0 0-2.8 0z"/></g>
-          <text class="map-label" x="${origin.x + 13}" y="${origin.y - 13}">${escapeHTML(shipment.origin.city)}</text>
-          <text class="map-label" x="${destination.x + 13}" y="${destination.y - 13}">${escapeHTML(shipment.destination.city)}</text>
-        </svg>
+      <div class="tracking-subhead map-heading"><div><small>ROUTE VISUALIZATION</small><h3>Shipment movement</h3></div>
+        <div class="map-view-switch" role="group" aria-label="Map style">
+          <button type="button" data-map-view="satellite" aria-pressed="true">Satellite</button>
+          <button type="button" data-map-view="street" aria-pressed="false">Street</button>
+          <button type="button" data-map-view="hybrid" aria-pressed="false">Hybrid</button>
+        </div>
       </div>
-      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Recorded movement</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="map-pin"></i> Last checkpoint: ${escapeHTML(positionName)}</strong></div>
-      <p class="map-disclaimer">Position and red route progress reflect the latest coordinates entered by the Navis operations team. This is not live GPS tracking.</p>
+      <div id="shipment-map" class="leaflet-map" role="region" aria-label="Interactive shipment route map"></div>
+      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Covered route</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="map-pin"></i> Last checkpoint: ${escapeHTML(latestCheckpoint?.location || shipment.origin.city)}</strong></div>
+      <div class="map-route-message" role="status" aria-live="polite"></div>
+      <p class="map-disclaimer">Position and route progress reflect the latest coordinates entered by the Navis operations team. This is not live GPS tracking.</p>
     </section>`;
+}
+
+const imageryTiles = () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+  attribution: 'Tiles &copy; Esri',
+  maxNativeZoom: 19,
+  maxZoom: 21
+});
+
+function initializeRouteMap(shipment, events) {
+  const mapElement = document.querySelector('#shipment-map');
+  if (!mapElement) return;
+  if (!window.L) {
+    mapElement.innerHTML = '<p class="map-load-error">The interactive map library could not be loaded. Please check your connection and reload.</p>';
+    return;
+  }
+
+  const map = L.map(mapElement, { zoomControl: true, scrollWheelZoom: true, zoomSnap: .5, zoomDelta: .5, maxZoom: 21 });
+  routeMapInstance = map;
+  const satellite = imageryTiles();
+  const streets = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    subdomains: 'abcd',
+    maxNativeZoom: 19,
+    maxZoom: 21
+  });
+  map.createPane('referencePane');
+  map.getPane('referencePane').style.zIndex = 450;
+  const transportation = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+    attribution: 'Roads &copy; Esri',
+    maxNativeZoom: 19,
+    maxZoom: 21,
+    pane: 'referencePane'
+  });
+  const labels = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+    attribution: 'Labels &copy; Esri',
+    maxNativeZoom: 19,
+    maxZoom: 21,
+    pane: 'referencePane'
+  });
+  const views = {
+    satellite: { base: satellite, overlays: [] },
+    street: { base: streets, overlays: [] },
+    hybrid: { base: satellite, overlays: [transportation, labels] }
+  };
+  let activeBaseLayer = null;
+  let activeOverlayLayers = [];
+
+  map.setView([Number(shipment.origin.latitude), Number(shipment.origin.longitude)], 4);
+  const selectMapView = view => {
+    if (activeBaseLayer && map.hasLayer(activeBaseLayer)) map.removeLayer(activeBaseLayer);
+    activeOverlayLayers.forEach(layer => {
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+    });
+    activeBaseLayer = views[view].base;
+    activeOverlayLayers = views[view].overlays;
+    activeBaseLayer.addTo(map);
+    activeOverlayLayers.forEach(layer => layer.addTo(map));
+    mapElement.closest('.route-map-card').querySelectorAll('[data-map-view]').forEach(option => {
+      option.setAttribute('aria-pressed', String(option.dataset.mapView === view));
+    });
+    requestAnimationFrame(() => map.invalidateSize({ pan: false }));
+  };
+  mapElement.closest('.route-map-card').querySelectorAll('[data-map-view]').forEach(button => {
+    button.addEventListener('click', () => selectMapView(button.dataset.mapView));
+  });
+  selectMapView('satellite');
+
+  const sortedEvents = [...events].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+  const stops = [shipment.origin, ...sortedEvents.filter(isValidCoordinate), shipment.destination];
+  const stopCoordinates = stops.map(place => [Number(place.latitude), Number(place.longitude)]);
+  const currentLocation = isValidCoordinate(shipment.currentLocation)
+    ? shipment.currentLocation
+    : [...sortedEvents].reverse().find(isValidCoordinate) || shipment.origin;
+  const progressPercent = Number(shipment.progressPercent);
+  const hasProgress = Number.isFinite(progressPercent) && progressPercent >= 0 && progressPercent <= 100;
+  const message = mapElement.closest('.route-map-card').querySelector('.map-route-message');
+  routeCoordinates(stopCoordinates, message).then(coordinates => {
+    if (routeMapInstance !== map) return;
+    const split = splitRoute(coordinates, currentLocation, hasProgress ? progressPercent : null);
+    if (split.covered.length > 1) {
+      L.polyline(split.covered, { color: '#EF4444', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+    }
+    if (split.remaining.length > 1) {
+      L.polyline(split.remaining, { color: '#F59E0B', weight: 6, opacity: .98, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+    }
+    L.circleMarker(stopCoordinates[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#16a34a', fillOpacity: 1 })
+      .bindTooltip(`Origin: ${shipment.origin.city}`).addTo(map);
+    sortedEvents.filter(isValidCoordinate).forEach(event => {
+      L.circleMarker([Number(event.latitude), Number(event.longitude)], {
+        radius: 5, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1
+      }).bindTooltip(`${event.location || 'Checkpoint'}${event.status ? ` · ${event.status}` : ''}`).addTo(map);
+    });
+    L.circleMarker(stopCoordinates[stopCoordinates.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#7c3aed', fillOpacity: 1 })
+      .bindTooltip(`Destination: ${shipment.destination.city}`).addTo(map);
+    const carIcon = L.divIcon({
+      className: 'tracking-car-marker',
+      html: '<span class="tracking-car-glow"></span><span class="tracking-car-symbol" aria-hidden="true">🚗</span>',
+      iconSize: [42, 42],
+      iconAnchor: [21, 21]
+    });
+    L.marker(split.current, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
+      .bindTooltip(`Current shipment position: ${currentLocation.city || currentLocation.location || 'Last confirmed checkpoint'}`)
+      .addTo(map);
+    const routeBounds = L.latLngBounds(coordinates);
+    window.setTimeout(() => {
+      map.invalidateSize({ pan: false });
+      map.fitBounds(routeBounds.pad(.14), { maxZoom: 18, padding: [24, 24] });
+    }, 0);
+  }).catch(error => {
+    if (routeMapInstance !== map) return;
+    message.textContent = `Unable to load route geometry: ${error.message}`;
+    map.fitBounds(L.latLngBounds(stopCoordinates).pad(.14), { maxZoom: 18, padding: [24, 24] });
+  });
+}
+
+async function routeCoordinates(stops, message) {
+  const routed = [];
+  let usedFallback = false;
+  for (let index = 0; index < stops.length - 1; index += 1) {
+    const [startLat, startLng] = stops[index];
+    const [endLat, endLng] = stops[index + 1];
+    let leg = null;
+    try {
+      const coordinates = `${startLng},${startLat};${endLng},${endLat}`;
+      const response = await fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson&steps=false`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.code === 'Ok' && data.routes?.[0]?.geometry?.coordinates?.length > 1) {
+          leg = data.routes[0].geometry.coordinates.map(([longitude, latitude]) => [latitude, longitude]);
+        }
+      }
+    } catch (error) {
+      usedFallback = true;
+      message.textContent = `Road routing is unavailable for part of this route; showing a curved fallback. (${error.message})`;
+    }
+    if (!leg) {
+      usedFallback = true;
+      leg = curvedFallback(stops[index], stops[index + 1]);
+    }
+    routed.push(...(routed.length ? leg.slice(1) : leg));
+  }
+  if (usedFallback && !message.textContent) {
+    message.textContent = 'A curved route is shown for any legs without mapped road coverage.';
+  }
+  return routed;
+}
+
+function curvedFallback(start, end) {
+  const toVector = ([latitude, longitude]) => {
+    const lat = latitude * Math.PI / 180;
+    const lng = longitude * Math.PI / 180;
+    return [Math.cos(lat) * Math.cos(lng), Math.cos(lat) * Math.sin(lng), Math.sin(lat)];
+  };
+  const fromVector = ([x, y, z]) => {
+    const length = Math.hypot(x, y, z);
+    return [Math.asin(z / length) * 180 / Math.PI, Math.atan2(y, x) * 180 / Math.PI];
+  };
+  const first = toVector(start);
+  const second = toVector(end);
+  const angle = Math.acos(Math.max(-1, Math.min(1, first.reduce((sum, value, index) => sum + value * second[index], 0))));
+  const interpolate = (from, to, amount) => {
+    const segmentAngle = Math.acos(Math.max(-1, Math.min(1, from.reduce((sum, value, axis) => sum + value * to[axis], 0))));
+    if (segmentAngle < 1e-6) return fromVector(from.map((value, axis) => value + (to[axis] - value) * amount));
+    const scaleFrom = Math.sin((1 - amount) * segmentAngle) / Math.sin(segmentAngle);
+    const scaleTo = Math.sin(amount * segmentAngle) / Math.sin(segmentAngle);
+    return fromVector(from.map((value, axis) => value * scaleFrom + to[axis] * scaleTo));
+  };
+  if (angle > Math.PI - 1e-6) {
+    const axis = Math.abs(first[0]) < .9 ? [1, 0, 0] : [0, 1, 0];
+    const middle = fromVector([
+      first[1] * axis[2] - first[2] * axis[1],
+      first[2] * axis[0] - first[0] * axis[2],
+      first[0] * axis[1] - first[1] * axis[0]
+    ]);
+    return Array.from({ length: 41 }, (_, index) => {
+      const amount = index / 40;
+      return amount <= .5
+        ? interpolate(first, middle, amount * 2)
+        : interpolate(middle, second, (amount - .5) * 2);
+    });
+  }
+  return Array.from({ length: 41 }, (_, index) => interpolate(first, second, index / 40));
+}
+
+function splitRoute(coordinates, currentLocation, progressPercent) {
+  const lengths = [0];
+  for (let index = 1; index < coordinates.length; index += 1) {
+    lengths.push(lengths[index - 1] + L.latLng(coordinates[index - 1]).distanceTo(L.latLng(coordinates[index])));
+  }
+  const total = lengths[lengths.length - 1] || 1;
+  let splitDistance = total * ((progressPercent ?? 0) / 100);
+  if (progressPercent === null && isValidCoordinate(currentLocation)) {
+    const target = [Number(currentLocation.latitude), Number(currentLocation.longitude)];
+    let nearestDistance = Infinity;
+    coordinates.forEach((point, index) => {
+      if (index === coordinates.length - 1) return;
+      const next = coordinates[index + 1];
+      const meanLat = (point[0] + next[0]) / 2 * Math.PI / 180;
+      const start = [point[1] * Math.cos(meanLat), point[0]];
+      const end = [next[1] * Math.cos(meanLat), next[0]];
+      const aim = [target[1] * Math.cos(meanLat), target[0]];
+      const dx = end[0] - start[0];
+      const dy = end[1] - start[1];
+      const fraction = Math.max(0, Math.min(1, ((aim[0] - start[0]) * dx + (aim[1] - start[1]) * dy) / (dx * dx + dy * dy || 1)));
+      const pointOnLine = [start[0] + fraction * dx, start[1] + fraction * dy];
+      const distance = Math.hypot(aim[0] - pointOnLine[0], aim[1] - pointOnLine[1]);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        splitDistance = lengths[index] + fraction * (lengths[index + 1] - lengths[index]);
+      }
+    });
+  }
+  splitDistance = Math.max(0, Math.min(total, splitDistance));
+  let segment = lengths.findIndex(length => length >= splitDistance);
+  if (segment < 1) segment = 1;
+  const segmentStart = coordinates[segment - 1];
+  const segmentEnd = coordinates[segment];
+  const segmentLength = lengths[segment] - lengths[segment - 1] || 1;
+  const fraction = (splitDistance - lengths[segment - 1]) / segmentLength;
+  const current = [
+    segmentStart[0] + (segmentEnd[0] - segmentStart[0]) * fraction,
+    segmentStart[1] + (segmentEnd[1] - segmentStart[1]) * fraction
+  ];
+  return {
+    current,
+    covered: [...coordinates.slice(0, segment), current],
+    remaining: [current, ...coordinates.slice(segment)]
+  };
+}
+
+function scheduleShipmentRefresh(trackingNumber) {
+  clearTimeout(shipmentRefreshTimer);
+  shipmentRefreshTimer = setTimeout(async () => {
+    try {
+      const response = await fetch(`/api/track/${encodeURIComponent(trackingNumber)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'Shipment refresh failed.');
+      if (activeTrackingNumber === trackingNumber && data.updatedAt !== activeShipmentUpdatedAt) {
+        const events = [...(data.checkpoints || [])].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+        const previousMap = document.querySelector('.route-map-card');
+        if (previousMap) {
+          if (routeMapInstance) routeMapInstance.remove();
+          routeMapInstance = null;
+          previousMap.outerHTML = renderRouteMap(data, events, [...events].reverse().find(isValidCoordinate));
+          activeShipmentUpdatedAt = data.updatedAt || null;
+          initializeRouteMap(data, events);
+          renderIcons();
+        }
+      }
+    } catch (error) {
+      const message = document.querySelector('.map-route-message');
+      if (message && activeTrackingNumber === trackingNumber) {
+        message.textContent = `Shipment refresh failed: ${error.message}`;
+      }
+    } finally {
+      if (activeTrackingNumber === trackingNumber) scheduleShipmentRefresh(trackingNumber);
+    }
+  }, 15000);
 }
 
 function formatAddress(place) {
@@ -233,4 +471,33 @@ async function sendSupportMessage(event) {
   } finally {
     button.disabled = false;
   }
+}
+
+function enableHomepageReveals() {
+  if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const revealTargets = document.querySelectorAll([
+    '.hero-content', '.hero-caption', '.tracking-intro', '.tracking-card', '.metric',
+    '.network-gallery', '.network-copy', '.section-heading', '.service-card',
+    '.journey-heading', '.journey-steps article', '.journey-note', '.promise-art',
+    '.promise-copy', '.faq-intro', '.faq-list details', '.closing-cta > *'
+  ].join(','));
+  const observer = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      entry.target.classList.toggle('is-visible', entry.isIntersecting);
+    });
+  }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+  revealTargets.forEach(target => {
+    target.classList.add('scroll-reveal');
+    observer.observe(target);
+  });
+}
+
+enableHomepageReveals();
+
+const requestedTrackingNumber = window.location.pathname.match(/^\/track\/([^/]+)\/?$/i)?.[1] ||
+  new URLSearchParams(window.location.search).get('trackingNumber') ||
+  new URLSearchParams(window.location.search).get('trackingId');
+if (requestedTrackingNumber && trackingForm) {
+  trackingForm.elements.trackingNumber.value = decodeURIComponent(requestedTrackingNumber);
+  trackingForm.requestSubmit();
 }
