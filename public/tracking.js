@@ -136,6 +136,24 @@ function isValidCoordinate(place) {
     Number(place.longitude) >= -180 && Number(place.longitude) <= 180;
 }
 
+async function geocodeTrackingLocation(place) {
+  const query = [place?.city, place?.country].filter(value => String(value || '').trim()).join(', ');
+  if (!query) return null;
+  try {
+    const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`, {
+      headers: { 'Accept-Language': 'en' }
+    });
+    if (!response.ok) return null;
+    const results = await response.json();
+    const match = Array.isArray(results) ? results[0] : null;
+    if (!match) return null;
+    const resolved = { latitude: Number(match.lat), longitude: Number(match.lon) };
+    return isValidCoordinate(resolved) ? resolved : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 function renderRouteMap(shipment, events, latestCheckpoint) {
   const originValid = isValidCoordinate(shipment.origin);
   const destinationValid = isValidCoordinate(shipment.destination);
@@ -279,9 +297,24 @@ function initializeRouteMap(shipment, events) {
     currentLocation.country
   ].filter(Boolean).join(', ') || 'Last confirmed checkpoint';
   const message = mapElement.closest('.route-map-card').querySelector('.map-route-message');
-  routeCoordinates(stopCoordinates, message).then(coordinates => {
+  routeCoordinates(stopCoordinates, message).then(async coordinates => {
     if (routeMapInstance !== map) return;
-    const split = splitRoute(coordinates, routePosition, routeProgress);
+    const hasEnteredCurrentLocation = Boolean(
+      String(shipment.currentLocation?.city || '').trim() ||
+      String(shipment.currentLocation?.country || '').trim()
+    );
+    let exactCurrentLocation = hasEnteredCurrentLocation
+      ? (isValidCoordinate(shipment.currentLocation) ? shipment.currentLocation : null)
+      : routePosition;
+    if (hasEnteredCurrentLocation && !exactCurrentLocation) {
+      const resolved = await geocodeTrackingLocation(shipment.currentLocation);
+      exactCurrentLocation = resolved
+        ? { ...shipment.currentLocation, ...resolved }
+        : null;
+    }
+    const split = hasEnteredCurrentLocation && !isValidCoordinate(exactCurrentLocation)
+      ? { current: null, covered: [], remaining: [...coordinates] }
+      : splitRoute(coordinates, exactCurrentLocation, routeProgress);
     if (split.covered.length > 1) {
       L.polyline(split.covered, { color: '#EF4444', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
     }
@@ -303,13 +336,22 @@ function initializeRouteMap(shipment, events) {
       iconSize: [42, 42],
       iconAnchor: [21, 21]
     });
-    const carPosition = isValidCoordinate(shipment.currentLocation)
-      ? [Number(shipment.currentLocation.latitude), Number(shipment.currentLocation.longitude)]
-      : split.current;
-    L.marker(carPosition, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
-      .bindTooltip(`Current shipment position: ${currentLocationLabel}`)
-      .addTo(map);
-    const routeBounds = L.latLngBounds([...coordinates, carPosition]);
+    let carPosition = null;
+    if (hasEnteredCurrentLocation) {
+      if (isValidCoordinate(exactCurrentLocation)) {
+        carPosition = [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)];
+      }
+    } else {
+      carPosition = split.current;
+    }
+    if (carPosition) {
+      L.marker(carPosition, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
+        .bindTooltip(`Current shipment position: ${currentLocationLabel}`)
+        .addTo(map);
+    }
+    const routeBounds = carPosition
+      ? L.latLngBounds([...coordinates, carPosition])
+      : L.latLngBounds(coordinates);
     window.setTimeout(() => {
       map.invalidateSize({ pan: false });
       map.fitBounds(routeBounds.pad(.14), { maxZoom: 18, padding: [24, 24] });
@@ -397,7 +439,7 @@ function splitRoute(coordinates, currentLocation, progressPercent) {
   }
   const total = lengths[lengths.length - 1] || 1;
   let splitDistance = total * ((progressPercent ?? 0) / 100);
-  if (progressPercent === null && isValidCoordinate(currentLocation)) {
+  if (isValidCoordinate(currentLocation)) {
     const target = [Number(currentLocation.latitude), Number(currentLocation.longitude)];
     let nearestDistance = Infinity;
     coordinates.forEach((point, index) => {

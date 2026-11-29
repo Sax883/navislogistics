@@ -1,4 +1,5 @@
 const express = require('express');
+const https = require('https');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const Admin = require('../models/Admin');
@@ -362,6 +363,11 @@ router.post('/admin/shipments', async (req, res, next) => {
     if (!payload.origin || !payload.destination) {
       return res.status(400).json({ message: 'Origin and destination are required.' });
     }
+    payload.origin = await resolvePlaceCoordinates(payload.origin);
+    payload.destination = await resolvePlaceCoordinates(payload.destination);
+    if (payload.currentLocation) {
+      payload.currentLocation = await resolvePlaceCoordinates(payload.currentLocation);
+    }
     if (hasInvalidCoordinatePair(payload.origin) || hasInvalidCoordinatePair(payload.destination)) {
       return res.status(400).json({ message: 'Enter both map coordinates together, or leave both blank.' });
     }
@@ -407,6 +413,22 @@ router.get('/admin/shipments/:id', async (req, res, next) => {
 router.patch('/admin/shipments/:id', async (req, res, next) => {
   try {
     const updates = pick(req.body, SHIPMENT_FIELDS);
+    const existingShipment = await Shipment.findById(req.params.id);
+    if (!existingShipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    if (updates.origin) {
+      updates.origin = await resolvePlaceCoordinates(updates.origin, existingShipment.origin?.toObject?.() || existingShipment.origin);
+    }
+    if (updates.destination) {
+      updates.destination = await resolvePlaceCoordinates(updates.destination, existingShipment.destination?.toObject?.() || existingShipment.destination);
+    }
+    if (updates.currentLocation) {
+      updates.currentLocation = await resolvePlaceCoordinates(
+        updates.currentLocation,
+        existingShipment.currentLocation?.toObject?.() || existingShipment.currentLocation
+      );
+    }
     if ((updates.origin && hasInvalidCoordinatePair(updates.origin)) ||
         (updates.destination && hasInvalidCoordinatePair(updates.destination)) ||
         (updates.currentLocation && hasInvalidCoordinatePair(updates.currentLocation))) {
@@ -510,6 +532,103 @@ function publicSupportMessage(message) {
     message: message.message,
     createdAt: message.createdAt
   };
+}
+
+function locationText(place) {
+  if (!place) return '';
+  return [place.address, place.city, place.country].filter(value => String(value || '').trim()).join(', ');
+}
+
+function normalizedLocationKey(place) {
+  return locationText(place).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function hasCompleteCoordinatePair(place) {
+  if (!place) return false;
+  const latitude = coordinateNumber(place.latitude);
+  const longitude = coordinateNumber(place.longitude);
+  return Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+    Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
+}
+
+async function geocodeLocation(place) {
+  const query = locationText(place);
+  if (!query) return null;
+
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`;
+  return new Promise(resolve => {
+    const request = https.get(url, {
+      headers: {
+        'Accept': 'application/json',
+        'Accept-Language': 'en',
+        'User-Agent': 'NavisLogistics/1.0 (shipment coordinate lookup)'
+      },
+      timeout: 8000
+    }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => {
+        try {
+          const results = JSON.parse(body);
+          const match = Array.isArray(results) ? results[0] : null;
+          const latitude = match ? Number(match.lat) : Number.NaN;
+          const longitude = match ? Number(match.lon) : Number.NaN;
+          resolve(Number.isFinite(latitude) && Number.isFinite(longitude)
+            ? { latitude, longitude }
+            : null);
+        } catch (error) {
+          resolve(null);
+        }
+      });
+    });
+    request.on('timeout', () => request.destroy());
+    request.on('error', () => resolve(null));
+  });
+}
+
+async function resolvePlaceCoordinates(place, previousPlace) {
+  if (!place) return place;
+
+  const merged = { ...previousPlace, ...place };
+  const locationChanged = previousPlace
+    ? normalizedLocationKey(place) !== normalizedLocationKey(previousPlace)
+    : false;
+  const incomingLatProvided = place.latitude !== null && place.latitude !== undefined && place.latitude !== '';
+  const incomingLngProvided = place.longitude !== null && place.longitude !== undefined && place.longitude !== '';
+  if (incomingLatProvided && incomingLngProvided) {
+    const latitude = coordinateNumber(place.latitude);
+    const longitude = coordinateNumber(place.longitude);
+    if (Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+        Number.isFinite(longitude) && longitude >= -180 && longitude <= 180) {
+      if (previousPlace && locationChanged && hasCompleteCoordinatePair(previousPlace)) {
+        const previousLatitude = coordinateNumber(previousPlace.latitude);
+        const previousLongitude = coordinateNumber(previousPlace.longitude);
+        if (latitude === previousLatitude && longitude === previousLongitude) {
+          const resolved = await geocodeLocation(merged);
+          if (resolved) {
+            place.latitude = resolved.latitude;
+            place.longitude = resolved.longitude;
+          }
+          return place;
+        }
+      }
+      place.latitude = latitude;
+      place.longitude = longitude;
+      return place;
+    }
+    return place;
+  }
+  if (!locationChanged && !incomingLatProvided && !incomingLngProvided && hasCompleteCoordinatePair(merged)) {
+    return merged;
+  }
+
+  const resolved = await geocodeLocation(merged);
+  if (resolved) {
+    place.latitude = resolved.latitude;
+    place.longitude = resolved.longitude;
+  }
+  return place;
 }
 
 function hasInvalidCoordinatePair(value) {
