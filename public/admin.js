@@ -369,6 +369,9 @@ document.querySelector('#shipment-form').addEventListener('submit', async event 
     document.querySelector('#shipment-modal').classList.add('hidden');
     showToast(id ? 'Shipment details saved.' : 'Shipment created.');
     await refreshData();
+    if (id && !adminShell.classList.contains('hidden')) {
+      await openDetail(id);
+    }
   } catch (error) {
     document.querySelector('#shipment-error').textContent = error.message;
   } finally {
