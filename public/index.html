@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09263e">
+  <meta name="description" content="Track your Navis Logistics shipment with clear, dependable delivery updates.">
+  <title>Navis Logistics | Global delivery, made clear</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config={theme:{extend:{fontFamily:{sans:['DM Sans','sans-serif'],display:['Manrope','sans-serif']}}}}</script>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/home-images.css">
+  <link rel="stylesheet" href="/tracking-dashboard.css">
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="site-body">
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="Navis Logistics home">
+      <span class="brand-mark"><i data-lucide="move-up-right"></i></span>
+      <span class="brand-name">navis<span>logistics</span></span>
+    </a>
+    <nav class="main-nav" id="main-navigation" aria-label="Main navigation">
+      <a href="#services">Services</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#about">About us</a>
+    </nav>
+    <a class="header-action" href="#track">Track a shipment <i data-lucide="arrow-up-right"></i></a>
+    <button class="mobile-menu" id="mobile-menu-button" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="main-navigation"><i data-lucide="menu"></i></button>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-image" aria-hidden="true"></div>
+      <div class="hero-content">
+        <div class="eyebrow light"><span></span> MOVING BUSINESS FORWARD</div>
+        <h1>Every delivery<br>has a <em>destination.</em></h1>
+        <p>Global logistics with the care, clarity, and confidence your business deserves.</p>
+        <a class="button button-lime" href="#track">Track your shipment <i data-lucide="arrow-right"></i></a>
+        <div class="hero-footnote"><i data-lucide="globe-2"></i> Connecting 180+ countries worldwide</div>
+      </div>
+      <div class="hero-caption"><span>01 — GLOBAL NETWORK</span><span>Precise by design. Personal by nature.</span></div>
+    </section>
+
+    <section class="tracking-section" id="track">
+      <div class="tracking-intro">
+        <div class="eyebrow"><span></span> SHIPMENT VISIBILITY</div>
+        <h2>Your shipment,<br><em>in clear view.</em></h2>
+        <p>Get the latest manually verified milestone updates for your delivery.</p>
+      </div>
+      <div class="tracking-card">
+        <label for="tracking-number">TRACKING NUMBER</label>
+        <form id="tracking-form" class="tracking-form">
+          <div class="tracking-input-wrap"><i data-lucide="package-search"></i><input id="tracking-number" name="trackingNumber" autocomplete="off" placeholder="e.g. NAV261129AB12CD" required></div>
+          <button class="button button-navy" type="submit">Track package <i data-lucide="arrow-right"></i></button>
+        </form>
+        <div class="tracking-hint"><i data-lucide="lock-keyhole"></i> Anyone with this tracking ID can view shipment details and addresses, and message support.</div>
+        <div id="tracking-result" class="tracking-result" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="metrics-band" id="about">
+      <div class="metric-intro"><span class="eyebrow light">BUILT AROUND YOUR BUSINESS</span><p>Logistics is more than moving things. It’s keeping your promises.</p></div>
+      <div class="metric"><strong>180<span>+</span></strong><span>countries connected</span></div>
+      <div class="metric"><strong>24<span>/7</span></strong><span>tracking access</span></div>
+      <div class="metric"><strong>1<span>→</span>1</strong><span>care at every milestone</span></div>
+    </section>
+
+    <section class="network-section">
+      <div class="network-gallery" aria-label="Navis freight operations">
+        <div class="network-photo network-photo-main"><img src="/images/ocean-containers.jpg" alt="Containers moving through an international shipping terminal" loading="lazy" onerror="this.onerror=null;this.style.display='none'"></div>
+        <div class="network-photo network-photo-overlap"><img src="/images/air-freight.jpg" alt="Air freight operations at a cargo airport" loading="lazy" onerror="this.onerror=null;this.style.display='none'"></div>
+        <div class="network-stamp"><i data-lucide="globe-2"></i><span><strong>One connected network</strong><small>Air · Ocean · Ground</small></span></div>
+      </div>
+      <div class="network-copy">
+        <div class="eyebrow"><span></span> FROM FIRST HANDOFF TO FINAL MILE</div>
+        <h2>Global reach.<br><em>Thoughtful handling.</em></h2>
+        <p>International shipping has a lot of moving parts. Navis brings them together with coordinated freight services, careful documentation, and a real operations team keeping your consignment on course.</p>
+        <p>From airport handling and ocean terminals to customs inspection and final delivery, we make the journey easier to understand at every step.</p>
+        <a class="text-link" href="#services">Explore our freight services <i data-lucide="arrow-right"></i></a>
+      </div>
+    </section>
+
+    <section class="services-section" id="services">
+      <div class="section-heading">
+        <div><div class="eyebrow"><span></span> HOW WE MOVE</div><h2>One partner.<br><em>Every possibility.</em></h2></div>
+        <p>From a single urgent parcel to a complex global supply chain, we make every move count.</p>
+      </div>
+      <div class="service-grid">
+        <article class="service-card"><img class="service-image" src="/images/air-freight.jpg" alt="Air freight cargo operations" loading="lazy" onerror="this.onerror=null;this.style.display='none'"><div class="service-icon"><i data-lucide="plane"></i></div><span class="service-index">01 / AIR</span><h3>Air freight</h3><p>When every hour matters, our global air network keeps your cargo moving at speed.</p><a href="#track" aria-label="Track air freight"><i data-lucide="arrow-up-right"></i></a></article>
+        <article class="service-card"><img class="service-image" src="/images/ocean-containers.jpg" alt="Ocean freight containers at a maritime terminal" loading="lazy" onerror="this.onerror=null;this.style.display='none'"><div class="service-icon"><i data-lucide="ship"></i></div><span class="service-index">02 / OCEAN</span><h3>Maritime &amp; containers</h3><p>Reliable container shipping and port-to-port freight connecting global markets.</p><a href="#track" aria-label="Track ocean freight"><i data-lucide="arrow-up-right"></i></a></article>
+        <article class="service-card"><img class="service-image" src="/images/warehouse-customs.jpg" alt="Warehouse inspection and customs handling" loading="lazy" onerror="this.onerror=null;this.style.display='none'"><div class="service-icon"><i data-lucide="boxes"></i></div><span class="service-index">03 / WAREHOUSE</span><h3>Customs &amp; custody</h3><p>Careful inspection, transparent handoffs, and a clear chain of custody.</p><a href="#track" aria-label="Track customs and warehouse freight"><i data-lucide="arrow-up-right"></i></a></article>
+        <article class="service-card"><img class="service-image" src="/images/dispatch-control.jpg" alt="Global dispatch and shipment control operations" loading="lazy" onerror="this.onerror=null;this.style.display='none'"><div class="service-icon"><i data-lucide="radio-tower"></i></div><span class="service-index">04 / DISPATCH</span><h3>Global tracking</h3><p>Operations teams oversee every shipment milestone and delivery confirmation.</p><a href="#track" aria-label="Track a shipment"><i data-lucide="arrow-up-right"></i></a></article>
+      </div>
+    </section>
+
+    <section class="journey-section">
+      <div class="journey-heading">
+        <div><div class="eyebrow light"><span></span> A CLEARER WAY TO SHIP</div><h2>Four steps.<br><em>No guesswork.</em></h2></div>
+        <p>Every consignment follows its own route. Our team keeps the important details and confirmed milestones in one clear place.</p>
+      </div>
+      <div class="journey-steps">
+        <article><span class="journey-number">01</span><i data-lucide="clipboard-check"></i><h3>We prepare</h3><p>Shipment details, service needs, and required paperwork are organized before the journey begins.</p></article>
+        <article><span class="journey-number">02</span><i data-lucide="package-check"></i><h3>We hand over</h3><p>Your freight is coordinated through the relevant warehouse, carrier, or terminal handoffs.</p></article>
+        <article><span class="journey-number">03</span><i data-lucide="map"></i><h3>We keep you posted</h3><p>Operations staff add verified checkpoints when a shipment reaches a confirmed milestone.</p></article>
+        <article><span class="journey-number">04</span><i data-lucide="badge-check"></i><h3>We confirm delivery</h3><p>When delivery is confirmed, the final status and recorded time appear in your tracking view.</p></article>
+      </div>
+      <div class="journey-note"><i data-lucide="info"></i><span>Tracking updates are entered by our team at confirmed milestones; they are not automatic GPS updates.</span></div>
+    </section>
+
+    <section class="promise-section" id="how-it-works">
+      <div class="promise-art"><img class="promise-photo" src="/images/warehouse-customs.jpg" alt="A shipment being carefully inspected in a warehouse" loading="lazy" onerror="this.onerror=null;this.style.display='none'"><div class="promise-photo-overlay"></div><div class="promise-photo-copy"><span><i data-lucide="shield-check"></i> VERIFIED HANDOFF</span><strong>Every milestone,<br>accounted for.</strong><small>Chain of custody · Navis Logistics</small></div></div>
+      <div class="promise-copy"><div class="eyebrow"><span></span> THE NAVIS DIFFERENCE</div><h2>More than a tracking number.<br><em>A team behind it.</em></h2><p>Every update you see is entered and reviewed by our logistics team. When your shipment reaches a milestone, we make sure you know—clearly and promptly.</p><div class="promise-points"><div><i data-lucide="scan-eye"></i><span><strong>Human-verified updates</strong><small>Reliable milestone information, managed by real people.</small></span></div><div><i data-lucide="messages-square"></i><span><strong>Clear communication</strong><small>Know what’s next, without the guesswork.</small></span></div></div><a class="text-link" href="#track">See your shipment progress <i data-lucide="arrow-right"></i></a></div>
+    </section>
+
+    <section class="faq-section">
+      <div class="faq-intro"><div class="eyebrow"><span></span> GOOD TO KNOW</div><h2>Shipping questions,<br><em>straight answers.</em></h2><p>A few helpful details about tracking with Navis Logistics.</p></div>
+      <div class="faq-list">
+        <details><summary>How do I check a shipment? <i data-lucide="plus"></i></summary><p>Enter the tracking number provided by your Navis Logistics contact in the tracking form. The page will show the latest status and checkpoint information on record.</p></details>
+        <details><summary>How often does tracking update? <i data-lucide="plus"></i></summary><p>Updates are added by the operations team after a milestone is confirmed. Tracking is not a continuous GPS feed, so a shipment may be moving between checkpoints without a new status appearing.</p></details>
+        <details><summary>What does a delivery confirmation mean? <i data-lucide="plus"></i></summary><p>A delivery confirmation is recorded by an administrator when delivery has been verified. The public tracking page displays the confirmed status and recorded delivery date.</p></details>
+      </div>
+    </section>
+
+    <section class="closing-cta">
+      <div><div class="eyebrow light"><span></span> READY WHEN YOU ARE</div><h2>Let’s move your business<br><em>forward.</em></h2><p>Have a tracking number? Get a clear view of its latest confirmed milestone.</p></div>
+      <a class="button button-lime" href="#track">Track a shipment <i data-lucide="arrow-right"></i></a>
+    </section>
+  </main>
+
+  <footer class="site-footer"><a class="brand brand-footer" href="/"><span class="brand-mark"><i data-lucide="move-up-right"></i></span><span class="brand-name">navis<span>logistics</span></span></a><span>Global logistics. Human attention.</span><span>© <span id="year"></span> Navis Logistics</span></footer>
+  <script src="/tracking.js"></script>
+</body>
+</html>

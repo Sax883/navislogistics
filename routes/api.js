@@ -1,0 +1,496 @@
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const Admin = require('../models/Admin');
+const Shipment = require('../models/Shipment');
+const LiveConfirmation = require('../models/LiveConfirmation');
+const SupportMessage = require('../models/SupportMessage');
+const requireAdmin = require('../middleware/requireAdmin');
+
+const router = express.Router();
+const STATUSES = ['Label created', 'In transit', 'At customs', 'Out for delivery', 'Delivered', 'Exception'];
+const SHIPMENT_FIELDS = [
+  'reference',
+  'senderName',
+  'recipientName',
+  'origin',
+  'destination',
+  'service',
+  'weight',
+  'pieces',
+  'status',
+  'estimatedDelivery',
+  'actualDelivery',
+  'notes'
+];
+
+function cookieMaxAge(expiresIn) {
+  const match = /^(\d+(?:\.\d+)?)(s|m|h|d|w)$/.exec(expiresIn);
+  if (!match) return 7 * 24 * 60 * 60 * 1000;
+  const unitMilliseconds = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 };
+  return Number(match[1]) * unitMilliseconds[match[2]];
+}
+
+function createTrackingNumber() {
+  const date = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+  const suffix = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `NAV${date}${suffix}`;
+}
+
+function publicShipment(shipment, confirmation) {
+  const data = shipment.toObject ? shipment.toObject() : shipment;
+  return {
+    trackingNumber: data.trackingNumber,
+    senderName: data.senderName,
+    recipientName: data.recipientName,
+    origin: data.origin,
+    destination: data.destination,
+    service: data.service,
+    weight: data.weight,
+    pieces: data.pieces,
+    status: data.status,
+    estimatedDelivery: data.estimatedDelivery,
+    actualDelivery: data.actualDelivery,
+    checkpoints: data.checkpoints,
+    updatedAt: data.updatedAt,
+    deliveryConfirmation: confirmation
+      ? { confirmed: true, deliveredAt: confirmation.deliveredAt }
+      : null
+  };
+}
+
+async function syncDeliveryConfirmation(shipment, checkpoint) {
+  if (shipment.status !== 'Delivered') {
+    await LiveConfirmation.deleteOne({ shipment: shipment._id });
+    return;
+  }
+
+  const confirmation = {
+    shipment: shipment._id,
+    trackingNumber: shipment.trackingNumber,
+    deliveredAt: shipment.actualDelivery || new Date(),
+    location: checkpoint?.location || shipment.destination.city,
+    description: checkpoint?.description || 'Delivery confirmed by operations.'
+  };
+
+  try {
+    await LiveConfirmation.updateOne(
+      { shipment: shipment._id },
+      { $set: confirmation },
+      { upsert: true }
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    await LiveConfirmation.updateOne({ shipment: shipment._id }, { $set: confirmation });
+  }
+}
+
+router.post('/auth/login', async (req, res, next) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const admin = await Admin.findOne({ email });
+    if (!admin || !await bcrypt.compare(password, admin.passwordHash)) {
+      return res.status(401).json({ message: 'Email or password is incorrect.' });
+    }
+
+    const expiresIn = process.env.JWT_EXPIRES_IN || '7d';
+    const token = jwt.sign({ role: 'admin', email }, process.env.SESSION_SECRET, { expiresIn });
+
+    res.cookie('navis_admin', token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: cookieMaxAge(expiresIn)
+    });
+    return res.json({ email });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/auth/logout', (req, res) => {
+  res.clearCookie('navis_admin', {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax'
+  });
+  res.json({ message: 'Signed out.' });
+});
+
+router.get('/auth/me', requireAdmin, (req, res) => {
+  res.json({ email: req.admin.email });
+});
+
+router.get('/track/:trackingNumber', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const shipment = await Shipment.findOne({ trackingNumber });
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+    const confirmation = await LiveConfirmation.findOne({ shipment: shipment._id }).lean();
+    return res.json(publicShipment(shipment, confirmation));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/track/:trackingNumber/support', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const shipment = await Shipment.findOne({ trackingNumber }).select('_id trackingNumber');
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+
+    const messages = await SupportMessage.find({ shipment: shipment._id })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    return res.json({
+      trackingNumber,
+      messages: messages.reverse().map(publicSupportMessage)
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/track/:trackingNumber/support', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const message = String(req.body.message || '').trim();
+    const senderName = String(req.body.senderName || 'Client').trim().slice(0, 120) || 'Client';
+    if (!message || message.length > 2000) {
+      return res.status(400).json({ message: 'Enter a message of 1–2,000 characters.' });
+    }
+
+    const shipment = await Shipment.findOne({ trackingNumber }).select('_id trackingNumber');
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+
+    const savedMessage = await SupportMessage.create({
+      shipment: shipment._id,
+      trackingNumber,
+      role: 'client',
+      senderName,
+      message
+    });
+    return res.status(201).json({ message: publicSupportMessage(savedMessage) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.use('/admin', requireAdmin);
+
+router.get('/admin/summary', async (req, res, next) => {
+  try {
+    const [total, grouped] = await Promise.all([
+      Shipment.countDocuments(),
+      Shipment.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+    ]);
+    const byStatus = Object.fromEntries(grouped.map(item => [item._id, item.count]));
+    res.json({
+      total,
+      inTransit: byStatus['In transit'] || 0,
+      outForDelivery: byStatus['Out for delivery'] || 0,
+      delivered: byStatus.Delivered || 0,
+      exceptions: byStatus.Exception || 0
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/admin/shipments', async (req, res, next) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const search = String(req.query.search || '').trim();
+    const filter = search
+      ? {
+          $or: [
+            { trackingNumber: new RegExp(escapeRegex(search), 'i') },
+            { reference: new RegExp(escapeRegex(search), 'i') },
+            { recipientName: new RegExp(escapeRegex(search), 'i') },
+            { 'destination.city': new RegExp(escapeRegex(search), 'i') }
+          ]
+        }
+      : {};
+
+    const [shipments, total] = await Promise.all([
+      Shipment.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit),
+      Shipment.countDocuments(filter)
+    ]);
+    res.json({ shipments, total, page, pages: Math.ceil(total / limit) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/admin/support', async (req, res, next) => {
+  try {
+    const grouped = await SupportMessage.aggregate([
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: '$trackingNumber',
+          latestMessage: { $first: '$$ROOT' },
+          unreadCount: {
+            $sum: {
+              $cond: [
+                { $and: [{ $eq: ['$role', 'client'] }, { $eq: ['$readByAdmin', false] }] },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      },
+      { $sort: { 'latestMessage.createdAt': -1 } },
+      { $limit: 100 }
+    ]);
+
+    const trackingNumbers = grouped.map(thread => thread._id);
+    const shipments = await Shipment.find({ trackingNumber: { $in: trackingNumbers } })
+      .select('trackingNumber senderName recipientName destination')
+      .lean();
+    const shipmentsByTracking = new Map(shipments.map(shipment => [shipment.trackingNumber, shipment]));
+
+    return res.json({
+      threads: grouped.map(thread => ({
+        trackingNumber: thread._id,
+        unreadCount: thread.unreadCount,
+        latestMessage: publicSupportMessage(thread.latestMessage),
+        shipment: shipmentsByTracking.get(thread._id) || null
+      }))
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/admin/support/:trackingNumber', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const shipment = await Shipment.findOne({ trackingNumber }).lean();
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+
+    await SupportMessage.updateMany(
+      { shipment: shipment._id, role: 'client', readByAdmin: false },
+      { $set: { readByAdmin: true } }
+    );
+    const messages = await SupportMessage.find({ shipment: shipment._id })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    return res.json({
+      shipment: {
+        trackingNumber: shipment.trackingNumber,
+        senderName: shipment.senderName,
+        recipientName: shipment.recipientName,
+        origin: shipment.origin,
+        destination: shipment.destination
+      },
+      messages: messages.reverse().map(publicSupportMessage)
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/admin/support/:trackingNumber', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const message = String(req.body.message || '').trim();
+    if (!message || message.length > 2000) {
+      return res.status(400).json({ message: 'Enter a message of 1–2,000 characters.' });
+    }
+    const shipment = await Shipment.findOne({ trackingNumber }).select('_id trackingNumber');
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+    const savedMessage = await SupportMessage.create({
+      shipment: shipment._id,
+      trackingNumber,
+      role: 'admin',
+      senderName: 'Navis Support',
+      message,
+      readByAdmin: true
+    });
+    return res.status(201).json({ message: publicSupportMessage(savedMessage) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/admin/shipments', async (req, res, next) => {
+  try {
+    const payload = pick(req.body, SHIPMENT_FIELDS);
+    payload.trackingNumber = String(req.body.trackingNumber || createTrackingNumber()).trim().toUpperCase();
+    if (!payload.origin || !payload.destination) {
+      return res.status(400).json({ message: 'Origin and destination are required.' });
+    }
+    if (hasInvalidCoordinatePair(payload.origin) || hasInvalidCoordinatePair(payload.destination)) {
+      return res.status(400).json({ message: 'Enter both map coordinates together, or leave both blank.' });
+    }
+    if (payload.status && !STATUSES.includes(payload.status)) {
+      return res.status(400).json({ message: 'Select a valid shipment status.' });
+    }
+    if (payload.status === 'Delivered' && !payload.actualDelivery) {
+      payload.actualDelivery = new Date();
+    } else if (payload.status && payload.status !== 'Delivered') {
+      payload.actualDelivery = null;
+    }
+
+    const shipment = await Shipment.create(payload);
+    await syncDeliveryConfirmation(shipment);
+    return res.status(201).json({ shipment });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'That tracking number is already in use.' });
+    }
+    return next(error);
+  }
+});
+
+router.get('/admin/shipments/:id', async (req, res, next) => {
+  try {
+    const shipment = await Shipment.findById(req.params.id);
+    if (!shipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    res.json({ shipment });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch('/admin/shipments/:id', async (req, res, next) => {
+  try {
+    const updates = pick(req.body, SHIPMENT_FIELDS);
+    if ((updates.origin && hasInvalidCoordinatePair(updates.origin)) ||
+        (updates.destination && hasInvalidCoordinatePair(updates.destination))) {
+      return res.status(400).json({ message: 'Enter both map coordinates together, or leave both blank.' });
+    }
+    if (updates.status && !STATUSES.includes(updates.status)) {
+      return res.status(400).json({ message: 'Select a valid shipment status.' });
+    }
+    if (updates.status === 'Delivered' && !updates.actualDelivery) {
+      updates.actualDelivery = new Date();
+    } else if (updates.status && updates.status !== 'Delivered') {
+      updates.actualDelivery = null;
+    }
+    const shipment = await Shipment.findByIdAndUpdate(req.params.id, updates, {
+      new: true,
+      runValidators: true
+    });
+    if (!shipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    await syncDeliveryConfirmation(shipment);
+    res.json({ shipment });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
+  try {
+    const { location, description, status, timestamp } = req.body;
+    if (!location || !description || !STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Location, update details, and a valid status are required.' });
+    }
+    if (hasInvalidCoordinatePair(req.body)) {
+      return res.status(400).json({ message: 'Enter both checkpoint coordinates together, or leave both blank.' });
+    }
+    const shipment = await Shipment.findById(req.params.id);
+    if (!shipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    const checkpointTime = timestamp ? new Date(timestamp) : new Date();
+    if (Number.isNaN(checkpointTime.getTime())) {
+      return res.status(400).json({ message: 'Enter a valid checkpoint date and time.' });
+    }
+    shipment.checkpoints.push({
+      location,
+      description,
+      status,
+      timestamp: checkpointTime,
+      latitude: req.body.latitude ?? null,
+      longitude: req.body.longitude ?? null
+    });
+    const latestCheckpoint = shipment.checkpoints.reduce((latest, checkpoint) =>
+      !latest || checkpoint.timestamp > latest.timestamp ? checkpoint : latest, null);
+    shipment.status = latestCheckpoint.status;
+    shipment.actualDelivery = latestCheckpoint.status === 'Delivered' ? latestCheckpoint.timestamp : null;
+    await shipment.save();
+    await syncDeliveryConfirmation(shipment, latestCheckpoint);
+    res.status(201).json({ shipment });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete('/admin/shipments/:id', async (req, res, next) => {
+  try {
+    const shipment = await Shipment.findByIdAndDelete(req.params.id);
+    if (!shipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    await LiveConfirmation.deleteOne({ shipment: shipment._id });
+    await SupportMessage.deleteMany({ shipment: shipment._id });
+    res.json({ message: 'Shipment deleted.' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+function pick(source, keys) {
+  return keys.reduce((result, key) => {
+    if (Object.prototype.hasOwnProperty.call(source, key)) {
+      result[key] = source[key];
+    }
+    return result;
+  }, {});
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function publicSupportMessage(message) {
+  return {
+    id: message._id,
+    role: message.role,
+    senderName: message.senderName,
+    message: message.message,
+    createdAt: message.createdAt
+  };
+}
+
+function hasInvalidCoordinatePair(value) {
+  const latitude = value.latitude;
+  const longitude = value.longitude;
+  const hasLatitude = latitude !== null && latitude !== undefined && latitude !== '';
+  const hasLongitude = longitude !== null && longitude !== undefined && longitude !== '';
+  if (hasLatitude !== hasLongitude) return true;
+  if (!hasLatitude) return false;
+  const numericLatitude = coordinateNumber(latitude);
+  const numericLongitude = coordinateNumber(longitude);
+  return !Number.isFinite(numericLatitude) || numericLatitude < -90 || numericLatitude > 90 ||
+    !Number.isFinite(numericLongitude) || numericLongitude < -180 || numericLongitude > 180;
+}
+
+function coordinateNumber(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return Number.NaN;
+  if (typeof value === 'string' && value.trim() === '') return Number.NaN;
+  return Number(value);
+}
+
+module.exports = router;
