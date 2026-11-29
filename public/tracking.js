@@ -153,7 +153,7 @@ function renderRouteMap(shipment, events, latestCheckpoint) {
         </div>
       </div>
       <div id="shipment-map" class="leaflet-map" role="region" aria-label="Interactive shipment route map"></div>
-      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Covered route</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="map-pin"></i> Last checkpoint: ${escapeHTML(latestCheckpoint?.location || shipment.origin.city)}</strong></div>
+      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Covered route</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="map-pin"></i> Current location: ${escapeHTML(shipment.currentLocation?.city || latestCheckpoint?.location || shipment.origin.city)}${shipment.currentLocation?.country ? `, ${escapeHTML(shipment.currentLocation.country)}` : ''}</strong></div>
       <div class="map-route-message" role="status" aria-live="polite"></div>
       <p class="map-disclaimer">Position and route progress reflect the latest coordinates entered by the Navis operations team. This is not live GPS tracking.</p>
     </section>`;
@@ -227,15 +227,61 @@ function initializeRouteMap(shipment, events) {
   const sortedEvents = [...events].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
   const stops = [shipment.origin, ...sortedEvents.filter(isValidCoordinate), shipment.destination];
   const stopCoordinates = stops.map(place => [Number(place.latitude), Number(place.longitude)]);
-  const currentLocation = isValidCoordinate(shipment.currentLocation)
+  const currentLocation = shipment.currentLocation?.city || shipment.currentLocation?.country
     ? shipment.currentLocation
     : [...sortedEvents].reverse().find(isValidCoordinate) || shipment.origin;
+  const currentLocationName = String(currentLocation.city || currentLocation.location || '').toLowerCase();
+  const matchingCheckpoint = [...sortedEvents].reverse().find(event =>
+    isValidCoordinate(event) &&
+    String(event.location || '').toLowerCase() === currentLocationName
+  );
+  const matchingEndpoint = [shipment.origin, shipment.destination].find(place =>
+    isValidCoordinate(place) && place.city.toLowerCase() === currentLocationName
+  );
+  const routePosition = isValidCoordinate(currentLocation)
+    ? currentLocation
+    : matchingCheckpoint || matchingEndpoint || [...sortedEvents].reverse().find(isValidCoordinate) || currentLocation;
   const progressPercent = Number(shipment.progressPercent);
   const hasProgress = Number.isFinite(progressPercent) && progressPercent >= 0 && progressPercent <= 100;
+  const inferredProgress = {
+    Pending: 0,
+    Incomplete: 0,
+    'Order Confirmed': 5,
+    'Picked Up': 20,
+    'In Transit': 45,
+    'Arrived at Sorting Hub': 55,
+    'Departed Hub': 65,
+    'Customs Clearance': 70,
+    'Customs Hold': 60,
+    'On Hold': 50,
+    'Exception / Delay': 50,
+    'Out for Delivery': 90,
+    'Delivered / Completed': 100,
+    Failed: 50,
+    'Returned to Sender': 0,
+    Cancelled: 0,
+    'Label created': 0,
+    'In transit': 45,
+    'At customs': 70,
+    'Out for delivery': 90,
+    Delivered: 100,
+    Exception: 50
+  }[shipment.status];
+  const hasLocationCoordinates = isValidCoordinate(shipment.currentLocation) ||
+    Boolean(matchingCheckpoint || matchingEndpoint) || sortedEvents.some(isValidCoordinate);
+  const routeProgress = hasProgress
+    ? progressPercent
+    : !hasLocationCoordinates && Number.isFinite(inferredProgress)
+      ? inferredProgress
+      : null;
+  const currentLocationLabel = [
+    currentLocation.city || currentLocation.location,
+    currentLocation.country
+  ].filter(Boolean).join(', ') || 'Last confirmed checkpoint';
   const message = mapElement.closest('.route-map-card').querySelector('.map-route-message');
   routeCoordinates(stopCoordinates, message).then(coordinates => {
     if (routeMapInstance !== map) return;
-    const split = splitRoute(coordinates, currentLocation, hasProgress ? progressPercent : null);
+    const split = splitRoute(coordinates, routePosition, routeProgress);
     if (split.covered.length > 1) {
       L.polyline(split.covered, { color: '#EF4444', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
     }
@@ -257,10 +303,13 @@ function initializeRouteMap(shipment, events) {
       iconSize: [42, 42],
       iconAnchor: [21, 21]
     });
-    L.marker(split.current, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
-      .bindTooltip(`Current shipment position: ${currentLocation.city || currentLocation.location || 'Last confirmed checkpoint'}`)
+    const carPosition = isValidCoordinate(shipment.currentLocation)
+      ? [Number(shipment.currentLocation.latitude), Number(shipment.currentLocation.longitude)]
+      : split.current;
+    L.marker(carPosition, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
+      .bindTooltip(`Current shipment position: ${currentLocationLabel}`)
       .addTo(map);
-    const routeBounds = L.latLngBounds(coordinates);
+    const routeBounds = L.latLngBounds([...coordinates, carPosition]);
     window.setTimeout(() => {
       map.invalidateSize({ pan: false });
       map.fitBounds(routeBounds.pad(.14), { maxZoom: 18, padding: [24, 24] });

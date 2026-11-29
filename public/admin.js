@@ -132,6 +132,15 @@ function setView(view) {
 function openShipmentForm(shipment) {
   const form = document.querySelector('#shipment-form');
   form.reset();
+  const statusSelect = form.elements.status;
+  statusSelect.querySelector('[data-legacy-status]')?.remove();
+  if (shipment?.status && !Array.from(statusSelect.options).some(option => option.value === shipment.status)) {
+    const option = document.createElement('option');
+    option.value = shipment.status;
+    option.textContent = shipment.status;
+    option.dataset.legacyStatus = 'true';
+    statusSelect.append(option);
+  }
   form.elements.id.value = shipment?._id || '';
   form.elements.trackingNumber.value = shipment?.trackingNumber || '';
   form.elements.reference.value = shipment?.reference || '';
@@ -147,6 +156,12 @@ function openShipmentForm(shipment) {
   form.elements.destinationAddress.value = shipment?.destination?.address || '';
   form.elements.destinationLatitude.value = shipment?.destination?.latitude ?? '';
   form.elements.destinationLongitude.value = shipment?.destination?.longitude ?? '';
+  form.elements.status.value = shipment?.status || 'Pending';
+  form.elements.currentLocationCity.value = shipment?.currentLocation?.city || '';
+  form.elements.currentLocationCountry.value = shipment?.currentLocation?.country || '';
+  form.elements.currentLocationLatitude.value = shipment?.currentLocation?.latitude ?? '';
+  form.elements.currentLocationLongitude.value = shipment?.currentLocation?.longitude ?? '';
+  form.elements.progressPercent.value = shipment?.progressPercent ?? '';
   form.elements.service.value = shipment?.service || 'International priority';
   form.elements.weight.value = shipment?.weight ?? 0;
   form.elements.pieces.value = shipment?.pieces ?? 1;
@@ -257,7 +272,7 @@ function openCheckpointForm(id) {
   const form = document.querySelector('#checkpoint-form');
   form.reset();
   form.elements.shipmentId.value = id;
-  form.elements.status.value = 'In transit';
+  form.elements.status.value = 'In Transit';
   document.querySelector('#checkpoint-error').textContent = '';
   document.querySelector('#detail-modal').classList.add('hidden');
   document.querySelector('#checkpoint-modal').classList.remove('hidden');
@@ -332,6 +347,14 @@ document.querySelector('#shipment-form').addEventListener('submit', async event 
     service: data.get('service'),
     weight: Number(data.get('weight')),
     pieces: Number(data.get('pieces')),
+    status: data.get('status'),
+    currentLocation: {
+      city: data.get('currentLocationCity'),
+      country: data.get('currentLocationCountry'),
+      latitude: optionalNumber(data.get('currentLocationLatitude')),
+      longitude: optionalNumber(data.get('currentLocationLongitude'))
+    },
+    progressPercent: optionalNumber(data.get('progressPercent')),
     estimatedDelivery: data.get('estimatedDelivery') || null,
     notes: data.get('notes')
   };
@@ -371,7 +394,7 @@ document.querySelector('#checkpoint-form').addEventListener('submit', async even
       body: JSON.stringify(checkpoint)
     });
     document.querySelector('#checkpoint-modal').classList.add('hidden');
-    showToast(checkpoint.status === 'Delivered' ? 'Delivery confirmation recorded.' : 'Shipment milestone updated.');
+    showToast(checkpoint.status === 'Delivered / Completed' ? 'Delivery confirmation recorded.' : 'Shipment milestone updated.');
     await refreshData();
     openDetail(result.shipment._id);
   } catch (error) {

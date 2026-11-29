@@ -8,7 +8,25 @@ const SupportMessage = require('../models/SupportMessage');
 const requireAdmin = require('../middleware/requireAdmin');
 
 const router = express.Router();
-const STATUSES = ['Label created', 'In transit', 'At customs', 'Out for delivery', 'Delivered', 'Exception'];
+const STATUSES = [
+  'Pending',
+  'Incomplete',
+  'Order Confirmed',
+  'Picked Up',
+  'In Transit',
+  'Arrived at Sorting Hub',
+  'Departed Hub',
+  'Customs Clearance',
+  'Customs Hold',
+  'On Hold',
+  'Exception / Delay',
+  'Out for Delivery',
+  'Delivered / Completed',
+  'Failed',
+  'Returned to Sender',
+  'Cancelled'
+];
+const LEGACY_STATUSES = ['Label created', 'In transit', 'At customs', 'Out for delivery', 'Delivered', 'Exception'];
 const SHIPMENT_FIELDS = [
   'reference',
   'senderName',
@@ -19,6 +37,8 @@ const SHIPMENT_FIELDS = [
   'weight',
   'pieces',
   'status',
+  'currentLocation',
+  'progressPercent',
   'estimatedDelivery',
   'actualDelivery',
   'notes'
@@ -49,6 +69,8 @@ function publicShipment(shipment, confirmation) {
     weight: data.weight,
     pieces: data.pieces,
     status: data.status,
+    currentLocation: data.currentLocation,
+    progressPercent: data.progressPercent,
     estimatedDelivery: data.estimatedDelivery,
     actualDelivery: data.actualDelivery,
     checkpoints: data.checkpoints,
@@ -60,7 +82,7 @@ function publicShipment(shipment, confirmation) {
 }
 
 async function syncDeliveryConfirmation(shipment, checkpoint) {
-  if (shipment.status !== 'Delivered') {
+  if (!isDeliveredStatus(shipment.status)) {
     await LiveConfirmation.deleteOne({ shipment: shipment._id });
     return;
   }
@@ -83,6 +105,10 @@ async function syncDeliveryConfirmation(shipment, checkpoint) {
     if (error.code !== 11000) throw error;
     await LiveConfirmation.updateOne({ shipment: shipment._id }, { $set: confirmation });
   }
+}
+
+function isDeliveredStatus(status) {
+  return status === 'Delivered / Completed' || status === 'Delivered';
 }
 
 router.post('/auth/login', async (req, res, next) => {
@@ -195,10 +221,10 @@ router.get('/admin/summary', async (req, res, next) => {
     const byStatus = Object.fromEntries(grouped.map(item => [item._id, item.count]));
     res.json({
       total,
-      inTransit: byStatus['In transit'] || 0,
-      outForDelivery: byStatus['Out for delivery'] || 0,
-      delivered: byStatus.Delivered || 0,
-      exceptions: byStatus.Exception || 0
+      inTransit: (byStatus['In Transit'] || 0) + (byStatus['In transit'] || 0),
+      outForDelivery: (byStatus['Out for Delivery'] || 0) + (byStatus['Out for delivery'] || 0),
+      delivered: (byStatus['Delivered / Completed'] || 0) + (byStatus.Delivered || 0),
+      exceptions: (byStatus['Exception / Delay'] || 0) + (byStatus.Exception || 0)
     });
   } catch (error) {
     next(error);
@@ -339,13 +365,20 @@ router.post('/admin/shipments', async (req, res, next) => {
     if (hasInvalidCoordinatePair(payload.origin) || hasInvalidCoordinatePair(payload.destination)) {
       return res.status(400).json({ message: 'Enter both map coordinates together, or leave both blank.' });
     }
-    if (payload.status && !STATUSES.includes(payload.status)) {
+    if (payload.status && ![...STATUSES, ...LEGACY_STATUSES].includes(payload.status)) {
       return res.status(400).json({ message: 'Select a valid shipment status.' });
     }
-    if (payload.status === 'Delivered' && !payload.actualDelivery) {
+    if (isDeliveredStatus(payload.status) && !payload.actualDelivery) {
       payload.actualDelivery = new Date();
-    } else if (payload.status && payload.status !== 'Delivered') {
+    } else if (payload.status && !isDeliveredStatus(payload.status)) {
       payload.actualDelivery = null;
+    }
+    if (payload.currentLocation && hasInvalidCoordinatePair(payload.currentLocation)) {
+      return res.status(400).json({ message: 'Enter both current-location coordinates together, or leave both blank.' });
+    }
+    if (payload.progressPercent !== undefined &&
+        (!Number.isFinite(Number(payload.progressPercent)) || Number(payload.progressPercent) < 0 || Number(payload.progressPercent) > 100)) {
+      return res.status(400).json({ message: 'Route progress must be between 0 and 100.' });
     }
 
     const shipment = await Shipment.create(payload);
@@ -375,15 +408,20 @@ router.patch('/admin/shipments/:id', async (req, res, next) => {
   try {
     const updates = pick(req.body, SHIPMENT_FIELDS);
     if ((updates.origin && hasInvalidCoordinatePair(updates.origin)) ||
-        (updates.destination && hasInvalidCoordinatePair(updates.destination))) {
+        (updates.destination && hasInvalidCoordinatePair(updates.destination)) ||
+        (updates.currentLocation && hasInvalidCoordinatePair(updates.currentLocation))) {
       return res.status(400).json({ message: 'Enter both map coordinates together, or leave both blank.' });
     }
-    if (updates.status && !STATUSES.includes(updates.status)) {
+    if (updates.progressPercent !== undefined &&
+        (!Number.isFinite(Number(updates.progressPercent)) || Number(updates.progressPercent) < 0 || Number(updates.progressPercent) > 100)) {
+      return res.status(400).json({ message: 'Route progress must be between 0 and 100.' });
+    }
+    if (updates.status && ![...STATUSES, ...LEGACY_STATUSES].includes(updates.status)) {
       return res.status(400).json({ message: 'Select a valid shipment status.' });
     }
-    if (updates.status === 'Delivered' && !updates.actualDelivery) {
+    if (isDeliveredStatus(updates.status) && !updates.actualDelivery) {
       updates.actualDelivery = new Date();
-    } else if (updates.status && updates.status !== 'Delivered') {
+    } else if (updates.status && !isDeliveredStatus(updates.status)) {
       updates.actualDelivery = null;
     }
     const shipment = await Shipment.findByIdAndUpdate(req.params.id, updates, {
@@ -403,7 +441,7 @@ router.patch('/admin/shipments/:id', async (req, res, next) => {
 router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
   try {
     const { location, description, status, timestamp } = req.body;
-    if (!location || !description || !STATUSES.includes(status)) {
+    if (!location || !description || ![...STATUSES, ...LEGACY_STATUSES].includes(status)) {
       return res.status(400).json({ message: 'Location, update details, and a valid status are required.' });
     }
     if (hasInvalidCoordinatePair(req.body)) {
@@ -428,7 +466,7 @@ router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
     const latestCheckpoint = shipment.checkpoints.reduce((latest, checkpoint) =>
       !latest || checkpoint.timestamp > latest.timestamp ? checkpoint : latest, null);
     shipment.status = latestCheckpoint.status;
-    shipment.actualDelivery = latestCheckpoint.status === 'Delivered' ? latestCheckpoint.timestamp : null;
+    shipment.actualDelivery = isDeliveredStatus(latestCheckpoint.status) ? latestCheckpoint.timestamp : null;
     await shipment.save();
     await syncDeliveryConfirmation(shipment, latestCheckpoint);
     res.status(201).json({ shipment });

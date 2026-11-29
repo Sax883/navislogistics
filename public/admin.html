@@ -114,8 +114,25 @@
           <label>Weight (kg)<input name="weight" type="number" min="0" step="0.01" value="0"></label>
           <label>Pieces<input name="pieces" type="number" min="1" step="1" value="1"></label>
           <label>Estimated delivery<input name="estimatedDelivery" type="date"></label>
+          <label>Shipment status
+            <select name="status" required>
+              <option>Pending</option><option>Incomplete</option><option>Order Confirmed</option><option>Picked Up</option>
+              <option>In Transit</option><option>Arrived at Sorting Hub</option><option>Departed Hub</option><option>Customs Clearance</option>
+              <option>Customs Hold</option><option>On Hold</option><option>Exception / Delay</option><option>Out for Delivery</option>
+              <option>Delivered / Completed</option><option>Failed</option><option>Returned to Sender</option><option>Cancelled</option>
+            </select>
+          </label>
           <label class="form-full">Internal notes<textarea name="notes" rows="2" placeholder="Internal notes for your operations team"></textarea></label>
         </div>
+        <div class="form-section-label">CURRENT LOCATION</div>
+        <div class="form-grid">
+          <label>Current location <span class="optional">City, facility, or hub</span><input name="currentLocationCity" maxlength="160" placeholder="Shanghai International Hub"></label>
+          <label>Current country <span class="optional">Optional</span><input name="currentLocationCountry" maxlength="100" placeholder="China"></label>
+          <label>Current latitude <span class="optional">Optional map coordinate</span><input name="currentLocationLatitude" type="number" min="-90" max="90" step="any" placeholder="31.2304"></label>
+          <label>Current longitude <span class="optional">Optional map coordinate</span><input name="currentLocationLongitude" type="number" min="-180" max="180" step="any" placeholder="121.4737"></label>
+          <label>Route progress (%) <span class="optional">Optional; inferred if blank</span><input name="progressPercent" type="number" min="0" max="100" step="1" placeholder="50"></label>
+        </div>
+        <p class="form-note">The tracking map uses current coordinates when provided. Otherwise, it places the vehicle using confirmed checkpoint coordinates or a route-progress estimate based on shipment status.</p>
         <div class="form-actions"><button type="button" class="button button-quiet" data-close>Cancel</button><button type="submit" class="button button-navy" id="save-shipment-button">Save shipment <i data-lucide="arrow-right"></i></button></div>
       </form>
       <div class="modal-error" id="shipment-error" role="alert"></div>
@@ -141,11 +158,14 @@
         </div>
         <label>Status
           <select name="status" required>
-            <option>Label created</option><option>In transit</option><option>At customs</option><option>Out for delivery</option><option>Delivered</option><option>Exception</option>
+            <option>Pending</option><option>Incomplete</option><option>Order Confirmed</option><option>Picked Up</option>
+            <option>In Transit</option><option>Arrived at Sorting Hub</option><option>Departed Hub</option><option>Customs Clearance</option>
+            <option>Customs Hold</option><option>On Hold</option><option>Exception / Delay</option><option>Out for Delivery</option>
+            <option>Delivered / Completed</option><option>Failed</option><option>Returned to Sender</option><option>Cancelled</option>
           </select>
         </label>
         <label>Milestone date and time<input name="timestamp" type="datetime-local"></label>
-        <p class="form-note">Coordinates place this manually recorded checkpoint on the tracking map. Selecting “Delivered” records a delivery confirmation at this time. No live GPS is used.</p>
+        <p class="form-note">Coordinates place this manually recorded checkpoint on the tracking map. Selecting “Delivered / Completed” records a delivery confirmation at this time. No live GPS is used.</p>
         <div class="form-actions"><button type="button" class="button button-quiet" data-close>Cancel</button><button type="submit" class="button button-navy">Save checkpoint <i data-lucide="arrow-right"></i></button></div>
       </form>
       <div class="modal-error" id="checkpoint-error" role="alert"></div>
