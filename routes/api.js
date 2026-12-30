@@ -162,6 +162,7 @@ router.get('/track/:trackingNumber', async (req, res, next) => {
     if (!shipment) {
       return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
     }
+    await resolveShipmentMapCoordinates(shipment);
     const [confirmation, proofPhotos] = await Promise.all([
       LiveConfirmation.findOne({ shipment: shipment._id }).lean(),
       proofPhotoMetadata(shipment._id)
@@ -563,6 +564,14 @@ router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
     });
     const latestCheckpoint = shipment.checkpoints.reduce((latest, checkpoint) =>
       !latest || checkpoint.timestamp > latest.timestamp ? checkpoint : latest, null);
+    if (latestCheckpoint && latestCheckpoint.location) {
+      shipment.currentLocation = {
+        city: latestCheckpoint.location,
+        country: shipment.destination?.country || shipment.currentLocation?.country || '',
+        latitude: latestCheckpoint.latitude,
+        longitude: latestCheckpoint.longitude
+      };
+    }
     shipment.status = latestCheckpoint.status;
     shipment.actualDelivery = isDeliveredStatus(latestCheckpoint.status) ? latestCheckpoint.timestamp : null;
     await shipment.save();
@@ -632,6 +641,23 @@ function locationText(place) {
   return [place.address, place.city, place.country].filter(value => String(value || '').trim()).join(', ');
 }
 
+function normalizeCountryText(value) {
+  let country = String(value || '').trim();
+  country = country.replace(/\bUnited\s+States?\b/gi, 'United States');
+  country = country.replace(/\bUnited\s+state\b/gi, 'United States');
+  country = country.replace(/\bU\.?S\.?A\.?\b/gi, 'United States');
+  country = country.replace(/\bU\.?S\.?\b/gi, 'United States');
+  country = country.replace(/\bCanada\w*\b/gi, 'Canada');
+  return country;
+}
+
+function normalizedPlaceText(place) {
+  if (!place) return '';
+  return [place.address, place.city, normalizeCountryText(place.country), place.code]
+    .filter(value => String(value || '').trim())
+    .join(', ');
+}
+
 function normalizedLocationKey(place) {
   return locationText(place).trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -645,39 +671,144 @@ function hasCompleteCoordinatePair(place) {
 }
 
 async function geocodeLocation(place) {
-  const query = locationText(place);
-  if (!query) return null;
+  if (!place) return null;
 
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`;
-  return new Promise(resolve => {
-    const request = https.get(url, {
-      headers: {
-        'Accept': 'application/json',
-        'Accept-Language': 'en',
-        'User-Agent': 'NavisLogistics/1.0 (shipment coordinate lookup)'
-      },
-      timeout: 8000
-    }, response => {
-      let body = '';
-      response.setEncoding('utf8');
-      response.on('data', chunk => { body += chunk; });
-      response.on('end', () => {
-        try {
-          const results = JSON.parse(body);
-          const match = Array.isArray(results) ? results[0] : null;
-          const latitude = match ? Number(match.lat) : Number.NaN;
-          const longitude = match ? Number(match.lon) : Number.NaN;
-          resolve(Number.isFinite(latitude) && Number.isFinite(longitude)
-            ? { latitude, longitude }
-            : null);
-        } catch (error) {
-          resolve(null);
-        }
+  const address = String(place.address || '').trim();
+  const city = String(place.city || '').trim();
+  const country = normalizeCountryText(place.country);
+  const code = String(place.code || '').trim();
+  const queries = [];
+  const addQuery = value => {
+    const normalized = String(value || '').replace(/\s+/g, ' ').trim();
+    if (normalized && !queries.includes(normalized)) queries.push(normalized);
+  };
+
+  addQuery([address, city, country].filter(Boolean).join(', '));
+  addQuery(normalizedPlaceText(place));
+  addQuery([city, country].filter(Boolean).join(', '));
+  addQuery([code, city].filter(Boolean).join(', '));
+  addQuery([code, country].filter(Boolean).join(', '));
+  addQuery(city);
+
+  for (const query of queries) {
+    const resolved = await new Promise(resolve => {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&addressdetails=1&q=${encodeURIComponent(query)}`;
+      const request = https.get(url, {
+        headers: {
+          'Accept': 'application/json',
+          'Accept-Language': 'en',
+          'User-Agent': 'NavisLogistics/1.0 (shipment coordinate lookup)'
+        },
+        timeout: 8000
+      }, response => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => { body += chunk; });
+        response.on('end', () => {
+          try {
+            const results = JSON.parse(body);
+            const match = Array.isArray(results) ? results[0] : null;
+            const latitude = match ? Number(match.lat) : Number.NaN;
+            const longitude = match ? Number(match.lon) : Number.NaN;
+            resolve(Number.isFinite(latitude) && Number.isFinite(longitude)
+              ? { latitude, longitude }
+              : null);
+          } catch (error) {
+            resolve(null);
+          }
+        });
       });
+      request.on('timeout', () => request.destroy());
+      request.on('error', () => resolve(null));
     });
-    request.on('timeout', () => request.destroy());
-    request.on('error', () => resolve(null));
-  });
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+async function resolveShipmentMapCoordinates(shipment) {
+  let changed = false;
+
+  if (!hasCompleteCoordinatePair(shipment.origin)) {
+    const resolvedOrigin = await geocodeLocation(shipment.origin);
+    if (resolvedOrigin) {
+      shipment.origin.latitude = resolvedOrigin.latitude;
+      shipment.origin.longitude = resolvedOrigin.longitude;
+      changed = true;
+    }
+  }
+  if (!hasCompleteCoordinatePair(shipment.destination)) {
+    const resolvedDestination = await geocodeLocation(shipment.destination);
+    if (resolvedDestination) {
+      shipment.destination.latitude = resolvedDestination.latitude;
+      shipment.destination.longitude = resolvedDestination.longitude;
+      changed = true;
+    }
+  }
+
+  const checkpoints = [...(shipment.checkpoints || [])].sort((a, b) =>
+    new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  for (const checkpoint of checkpoints) {
+    if (!hasCompleteCoordinatePair(checkpoint) && checkpoint.location) {
+      const resolvedCheckpoint = await geocodeLocation({
+        city: checkpoint.location,
+        country: shipment.destination?.country || shipment.origin?.country || ''
+      });
+      if (resolvedCheckpoint) {
+        checkpoint.latitude = resolvedCheckpoint.latitude;
+        checkpoint.longitude = resolvedCheckpoint.longitude;
+        changed = true;
+      }
+    }
+  }
+
+  const latestCheckpoint = checkpoints[0] || null;
+  let currentPlace = null;
+  if (latestCheckpoint?.location) {
+    currentPlace = {
+      city: latestCheckpoint.location,
+      country: shipment.destination?.country || shipment.origin?.country || '',
+      latitude: latestCheckpoint.latitude,
+      longitude: latestCheckpoint.longitude
+    };
+  } else if (String(shipment.currentLocation?.city || '').trim() ||
+             String(shipment.currentLocation?.country || '').trim()) {
+    currentPlace = shipment.currentLocation.toObject
+      ? shipment.currentLocation.toObject()
+      : { ...shipment.currentLocation };
+  } else if (shipment.status === 'Pending') {
+    currentPlace = {
+      city: shipment.origin.city,
+      country: shipment.origin.country,
+      latitude: shipment.origin.latitude,
+      longitude: shipment.origin.longitude
+    };
+  }
+
+  if (currentPlace && !hasCompleteCoordinatePair(currentPlace)) {
+    const resolvedCurrent = await geocodeLocation(currentPlace);
+    if (resolvedCurrent) {
+      currentPlace.latitude = resolvedCurrent.latitude;
+      currentPlace.longitude = resolvedCurrent.longitude;
+    }
+  }
+  if (currentPlace) {
+    const oldCurrent = shipment.currentLocation?.toObject
+      ? shipment.currentLocation.toObject()
+      : shipment.currentLocation || {};
+    if (normalizedLocationKey(oldCurrent) !== normalizedLocationKey(currentPlace) ||
+        !hasCompleteCoordinatePair(oldCurrent) && hasCompleteCoordinatePair(currentPlace)) {
+      shipment.currentLocation = currentPlace;
+      changed = true;
+    } else if (hasCompleteCoordinatePair(currentPlace) &&
+               (oldCurrent.latitude !== currentPlace.latitude || oldCurrent.longitude !== currentPlace.longitude)) {
+      shipment.currentLocation.latitude = currentPlace.latitude;
+      shipment.currentLocation.longitude = currentPlace.longitude;
+      changed = true;
+    }
+  }
+
+  if (changed) await shipment.save();
 }
 
 async function resolvePlaceCoordinates(place, previousPlace) {

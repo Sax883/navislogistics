@@ -160,21 +160,39 @@ function isValidCoordinate(place) {
 }
 
 async function geocodeTrackingLocation(place) {
-  const query = [place?.city, place?.country].filter(value => String(value || '').trim()).join(', ');
-  if (!query) return null;
-  try {
-    const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`, {
-      headers: { 'Accept-Language': 'en' }
-    });
-    if (!response.ok) return null;
-    const results = await response.json();
-    const match = Array.isArray(results) ? results[0] : null;
-    if (!match) return null;
-    const resolved = { latitude: Number(match.lat), longitude: Number(match.lon) };
-    return isValidCoordinate(resolved) ? resolved : null;
-  } catch (error) {
-    return null;
+  if (!place) return null;
+  const address = String(place.address || '').trim();
+  const city = String(place.city || place.location || '').trim();
+  let country = String(place.country || '').trim()
+    .replace(/\bUnited\s+state\b/gi, 'United States')
+    .replace(/\bU\.?S\.?A\.?\b/gi, 'United States');
+  const code = String(place.code || '').trim();
+  const queries = [];
+  [ [address, city, country].filter(Boolean).join(', '),
+    [city, country].filter(Boolean).join(', '),
+    [code, city].filter(Boolean).join(', '),
+    [code, country].filter(Boolean).join(', '),
+    city
+  ].forEach(query => {
+    const normalized = String(query || '').replace(/\s+/g, ' ').trim();
+    if (normalized && !queries.includes(normalized)) queries.push(normalized);
+  });
+  for (const query of queries) {
+    try {
+      const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&addressdetails=1&q=${encodeURIComponent(query)}`, {
+        headers: { 'Accept-Language': 'en' }
+      });
+      if (!response.ok) continue;
+      const results = await response.json();
+      const match = Array.isArray(results) ? results[0] : null;
+      if (!match) continue;
+      const resolved = { latitude: Number(match.lat), longitude: Number(match.lon) };
+      if (isValidCoordinate(resolved)) return resolved;
+    } catch (error) {
+      // Try the next fallback query.
+    }
   }
+  return null;
 }
 
 function renderRouteMap(shipment, events, latestCheckpoint) {
@@ -317,14 +335,31 @@ function initializeRouteMap(shipment, events) {
   ].filter(Boolean).join(', ') || 'Last confirmed checkpoint';
   const message = mapElement.closest('.route-map-card').querySelector('.map-route-message');
   (async () => {
+    const latestCheckpoint = [...sortedEvents].reverse().find(event =>
+      String(event.location || '').trim()
+    ) || null;
+    const checkpointLocation = latestCheckpoint ? {
+      city: latestCheckpoint.location,
+      country: shipment.destination?.country || shipment.origin?.country || '',
+      latitude: latestCheckpoint.latitude,
+      longitude: latestCheckpoint.longitude
+    } : null;
     const hasEnteredCurrentLocation = Boolean(
       String(shipment.currentLocation?.city || '').trim() ||
       String(shipment.currentLocation?.country || '').trim()
     );
-    let exactCurrentLocation = hasEnteredCurrentLocation
-      ? (isValidCoordinate(shipment.currentLocation) ? shipment.currentLocation : null)
-      : [...sortedEvents].reverse().find(isValidCoordinate) || matchingEndpoint || null;
-    if (hasEnteredCurrentLocation && !exactCurrentLocation) {
+    let exactCurrentLocation = checkpointLocation && isValidCoordinate(checkpointLocation)
+      ? checkpointLocation
+      : isValidCoordinate(shipment.currentLocation)
+        ? shipment.currentLocation
+        : matchingEndpoint || null;
+    if (checkpointLocation && !exactCurrentLocation) {
+      const resolved = await geocodeTrackingLocation(checkpointLocation);
+      exactCurrentLocation = resolved
+        ? { ...checkpointLocation, ...resolved }
+        : null;
+    }
+    if (!exactCurrentLocation && hasEnteredCurrentLocation) {
       const resolved = await geocodeTrackingLocation(shipment.currentLocation);
       exactCurrentLocation = resolved
         ? { ...shipment.currentLocation, ...resolved }
@@ -352,10 +387,10 @@ function initializeRouteMap(shipment, events) {
       ? splitRoute(coordinates, null, fallbackProgress)
       : splitRoute(coordinates, exactCurrentLocation, routeProgress);
     if (split.covered.length > 1) {
-      L.polyline(split.covered, { color: '#EF4444', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+      L.polyline(split.covered, { color: '#dc2626', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
     }
     if (split.remaining.length > 1) {
-      L.polyline(split.remaining, { color: '#F59E0B', weight: 6, opacity: .98, lineCap: 'round', lineJoin: 'round' }).addTo(map);
+      L.polyline(split.remaining, { color: '#eab308', weight: 6, opacity: .98, lineCap: 'round', lineJoin: 'round' }).addTo(map);
     }
     L.circleMarker(stopCoordinates[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#16a34a', fillOpacity: 1 })
       .bindTooltip(`Origin: ${shipment.origin.city}`).addTo(map);
@@ -366,9 +401,13 @@ function initializeRouteMap(shipment, events) {
     });
     L.circleMarker(stopCoordinates[stopCoordinates.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#7c3aed', fillOpacity: 1 })
       .bindTooltip(`Destination: ${shipment.destination.city}`).addTo(map);
+    const latestEvent = [...sortedEvents].reverse()[0] || null;
+    const carBearing = carPosition && coordinates.length > 1
+      ? routeBearing(coordinates, carPosition)
+      : 0;
     const carIcon = L.divIcon({
       className: 'tracking-car-marker',
-      html: '<span class="tracking-car-glow"></span><span class="tracking-car-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="m5 11 1.5-5h11L19 11l1.5 2v5h-2v-2H5.5v2h-2v-5L5 11Z"></path><path d="M6.5 11h11M7 14h.01M17 14h.01"></path></svg></span>',
+      html: `<span class="tracking-car-glow"></span><span class="tracking-car-symbol" aria-hidden="true" style="transform:rotate(${carBearing}deg)"><svg viewBox="0 0 24 24" focusable="false"><path d="m5 11 1.5-5h11L19 11l1.5 2v5h-2v-2H5.5v2h-2v-5L5 11Z"></path><path d="M6.5 11h11M7 14h.01M17 14h.01"></path></svg></span>`,
       iconSize: [42, 42],
       iconAnchor: [21, 21]
     });
@@ -377,8 +416,13 @@ function initializeRouteMap(shipment, events) {
       ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
       : split.current;
     if (carPosition) {
+      const popupAddress = escapeHTML(currentLocationLabel);
+      const popupStatus = latestEvent
+        ? `<br><strong>${escapeHTML(latestEvent.status || '')}</strong><br>${escapeHTML(latestEvent.description || '')}`
+        : '';
       L.marker(carPosition, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
         .bindTooltip(`Current shipment position: ${currentLocationLabel}`)
+        .bindPopup(`<strong>Current location</strong><br>${popupAddress}${popupStatus}`)
         .addTo(map);
     }
     const routeBounds = carPosition
@@ -425,6 +469,28 @@ async function routeCoordinates(stops, message) {
     message.textContent = 'A curved route is shown for any legs without mapped road coverage.';
   }
   return routed;
+}
+
+function routeBearing(coordinates, position) {
+  let nearestIndex = 0;
+  let nearestDistance = Infinity;
+  coordinates.forEach((point, index) => {
+    if (index === coordinates.length - 1) return;
+    const distance = L.latLng(position).distanceTo(L.latLng(point));
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestIndex = index;
+    }
+  });
+  const start = coordinates[Math.min(nearestIndex, coordinates.length - 2)];
+  const end = coordinates[Math.min(nearestIndex + 1, coordinates.length - 1)];
+  const latitude1 = start[0] * Math.PI / 180;
+  const latitude2 = end[0] * Math.PI / 180;
+  const longitudeDelta = (end[1] - start[1]) * Math.PI / 180;
+  const y = Math.sin(longitudeDelta) * Math.cos(latitude2);
+  const x = Math.cos(latitude1) * Math.sin(latitude2) -
+    Math.sin(latitude1) * Math.cos(latitude2) * Math.cos(longitudeDelta);
+  return (Math.atan2(y, x) * 180 / Math.PI + 90);
 }
 
 function curvedFallback(start, end) {

@@ -733,11 +733,11 @@
 }
 
 .map-key-progress {
-  border-color: #ef4444;
+  border-color: #dc2626;
 }
 
 .map-key-remaining {
-  border-top: 3px solid #f59e0b;
+  border-top: 3px solid #eab308;
 }
 
 .map-route-message {
