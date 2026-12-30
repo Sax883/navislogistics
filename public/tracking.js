@@ -234,9 +234,8 @@ function initializeRouteMap(shipment, events) {
   const map = L.map(mapElement, { zoomControl: true, scrollWheelZoom: true, zoomSnap: .5, zoomDelta: .5, maxZoom: 21 });
   routeMapInstance = map;
   const satellite = imageryTiles();
-  const streets = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    subdomains: 'abcd',
+  const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors',
     maxNativeZoom: 19,
     maxZoom: 21
   });
