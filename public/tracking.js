@@ -368,9 +368,14 @@ function initializeRouteMap(shipment, events) {
     if (routeMapInstance !== map) return;
     const originCoordinate = stopCoordinates[0];
     const destinationCoordinate = stopCoordinates[stopCoordinates.length - 1];
+    let carPosition = isValidCoordinate(exactCurrentLocation)
+      ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
+      : isValidCoordinate(checkpointLocation)
+        ? [Number(checkpointLocation.latitude), Number(checkpointLocation.longitude)]
+        : originCoordinate;
     const currentCoordinate = isValidCoordinate(exactCurrentLocation)
       ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
-      : null;
+      : carPosition;
     const routeStops = [originCoordinate];
     if (currentCoordinate &&
         (currentCoordinate[0] !== originCoordinate[0] || currentCoordinate[1] !== originCoordinate[1]) &&
@@ -411,10 +416,6 @@ function initializeRouteMap(shipment, events) {
       iconSize: [42, 42],
       iconAnchor: [21, 21]
     });
-    let carPosition = null;
-    carPosition = isValidCoordinate(exactCurrentLocation)
-      ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
-      : split.current;
     if (carPosition) {
       const popupAddress = escapeHTML(currentLocationLabel);
       const popupStatus = latestEvent
