@@ -73,8 +73,19 @@ function renderShipment(shipment) {
   const latestCheckpoint = [...events].reverse().find(isValidCoordinate);
   const eventList = [...events].reverse();
   const eventsMarkup = eventList.length
-    ? eventList.slice(0, 8).map(event => `<div class="track-event"><span class="track-dot"></span><div><b>${escapeHTML(event.description)}</b><small>${escapeHTML(event.location)} · ${escapeHTML(dateTimeLabel(event.timestamp))}</small></div></div>`).join('')
+    ? eventList.map(event => `<div class="track-event"><span class="track-dot"></span><div><b>${escapeHTML(event.description)}</b><small>${escapeHTML(event.status)} · ${escapeHTML(event.location)} · ${escapeHTML(dateTimeLabel(event.timestamp))}</small></div></div>`).join('')
     : '<div class="track-event"><span class="track-dot"></span><div><b>Shipment record created</b><small>Confirmed checkpoints will appear here.</small></div></div>';
+  const currentLocation = [
+    shipment.currentLocation?.city,
+    shipment.currentLocation?.country
+  ].filter(Boolean).join(', ') || events[events.length - 1]?.location || 'Not available';
+  const proofPhotos = shipment.proofPhotos || [];
+  const proofPhotosMarkup = proofPhotos.length
+    ? proofPhotos.map(photo => {
+      const url = `/api/track/${encodeURIComponent(shipment.trackingNumber)}/proof-photos/${encodeURIComponent(photo.id)}`;
+      return `<article class="proof-photo-client"><img src="${escapeHTML(url)}" alt="Package proof photo" loading="lazy"><a class="button button-navy" href="${escapeHTML(url)}" download="${escapeHTML(photo.originalName || 'package-proof.jpg')}">Save photo / Download <i data-lucide="download"></i></a></article>`;
+    }).join('')
+    : '<p class="empty-copy">No package proof photos are available yet.</p>';
   activeTrackingNumber = shipment.trackingNumber;
   activeShipmentUpdatedAt = shipment.updatedAt || null;
   clearTimeout(supportRefreshTimer);
@@ -104,6 +115,18 @@ function renderShipment(shipment) {
       <section class="tracking-people" aria-label="Shipment parties and addresses">
         <article><span class="party-icon"><i data-lucide="send"></i></span><div><small>SENDER / SHIPPER</small><strong>${escapeHTML(shipment.senderName || 'Sender')}</strong><p>${formatAddress(shipment.origin)}</p></div></article>
         <article><span class="party-icon"><i data-lucide="package-check"></i></span><div><small>RECEIVER / CONSIGNEE</small><strong>${escapeHTML(shipment.recipientName || 'Receiver')}</strong><p>${formatAddress(shipment.destination)}</p></div></article>
+      </section>
+      <section class="tracking-shipment-details">
+        <div class="tracking-subhead"><div><small>SHIPMENT DETAILS</small><h3>Package &amp; delivery information</h3></div></div>
+        <div class="shipment-detail-grid">
+          <div><small>Current location</small><strong>${escapeHTML(currentLocation)}</strong></div>
+          <div><small>Package contents</small><strong>${escapeHTML(shipment.description || 'Not provided')}</strong></div>
+        </div>
+        ${shipment.clientNotes ? `<p class="tracking-client-notes"><strong>Note from our team</strong>${escapeHTML(shipment.clientNotes)}</p>` : ''}
+      </section>
+      <section class="tracking-proof-photos">
+        <div class="tracking-subhead"><div><small>PACKAGE PHOTOS</small><h3>Proof of package</h3></div></div>
+        <div class="proof-photo-client-grid">${proofPhotosMarkup}</div>
       </section>
       <section class="tracking-history">
         <div class="tracking-subhead"><div><small>SHIPMENT ACTIVITY</small><h3>Milestone history</h3></div></div>
@@ -158,7 +181,7 @@ function renderRouteMap(shipment, events, latestCheckpoint) {
   const originValid = isValidCoordinate(shipment.origin);
   const destinationValid = isValidCoordinate(shipment.destination);
   if (!originValid || !destinationValid) {
-    return `<section class="route-map-card"><div class="tracking-subhead"><div><small>ROUTE OVERVIEW</small><h3>Movement map</h3></div></div><div class="map-unavailable"><i data-lucide="map-pinned"></i><p>Map locations are not set for this shipment yet.</p><small>Your operations team can add coordinates to the shipment record.</small></div></section>`;
+    return `<section class="route-map-card"><div class="tracking-subhead"><div><small>ROUTE OVERVIEW</small><h3>Movement map</h3></div></div><div class="map-unavailable"><i data-lucide="map-pinned"></i><p>Map locations are not available yet.</p><small>The route will appear when shipment addresses can be matched.</small></div></section>`;
   }
 
   return `
@@ -171,9 +194,8 @@ function renderRouteMap(shipment, events, latestCheckpoint) {
         </div>
       </div>
       <div id="shipment-map" class="leaflet-map" role="region" aria-label="Interactive shipment route map"></div>
-      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Covered route</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="map-pin"></i> Current location: ${escapeHTML(shipment.currentLocation?.city || latestCheckpoint?.location || shipment.origin.city)}${shipment.currentLocation?.country ? `, ${escapeHTML(shipment.currentLocation.country)}` : ''}</strong></div>
+      <div class="map-caption"><span><i class="map-key map-key-progress"></i> Covered route</span><span><i class="map-key map-key-remaining"></i> Remaining route</span><strong><i data-lucide="car-front"></i> Current location: ${escapeHTML(shipment.currentLocation?.city || latestCheckpoint?.location || shipment.origin.city)}${shipment.currentLocation?.country ? `, ${escapeHTML(shipment.currentLocation.country)}` : ''}</strong></div>
       <div class="map-route-message" role="status" aria-live="polite"></div>
-      <p class="map-disclaimer">Position and route progress reflect the latest coordinates entered by the Navis operations team. This is not live GPS tracking.</p>
     </section>`;
 }
 
@@ -256,9 +278,6 @@ function initializeRouteMap(shipment, events) {
   const matchingEndpoint = [shipment.origin, shipment.destination].find(place =>
     isValidCoordinate(place) && place.city.toLowerCase() === currentLocationName
   );
-  const routePosition = isValidCoordinate(currentLocation)
-    ? currentLocation
-    : matchingCheckpoint || matchingEndpoint || [...sortedEvents].reverse().find(isValidCoordinate) || currentLocation;
   const progressPercent = Number(shipment.progressPercent);
   const hasProgress = Number.isFinite(progressPercent) && progressPercent >= 0 && progressPercent <= 100;
   const inferredProgress = {
@@ -297,23 +316,40 @@ function initializeRouteMap(shipment, events) {
     currentLocation.country
   ].filter(Boolean).join(', ') || 'Last confirmed checkpoint';
   const message = mapElement.closest('.route-map-card').querySelector('.map-route-message');
-  routeCoordinates(stopCoordinates, message).then(async coordinates => {
-    if (routeMapInstance !== map) return;
+  (async () => {
     const hasEnteredCurrentLocation = Boolean(
       String(shipment.currentLocation?.city || '').trim() ||
       String(shipment.currentLocation?.country || '').trim()
     );
     let exactCurrentLocation = hasEnteredCurrentLocation
       ? (isValidCoordinate(shipment.currentLocation) ? shipment.currentLocation : null)
-      : routePosition;
+      : [...sortedEvents].reverse().find(isValidCoordinate) || matchingEndpoint || null;
     if (hasEnteredCurrentLocation && !exactCurrentLocation) {
       const resolved = await geocodeTrackingLocation(shipment.currentLocation);
       exactCurrentLocation = resolved
         ? { ...shipment.currentLocation, ...resolved }
         : null;
     }
-    const split = hasEnteredCurrentLocation && !isValidCoordinate(exactCurrentLocation)
-      ? { current: null, covered: [], remaining: [...coordinates] }
+    if (routeMapInstance !== map) return;
+    const originCoordinate = stopCoordinates[0];
+    const destinationCoordinate = stopCoordinates[stopCoordinates.length - 1];
+    const currentCoordinate = isValidCoordinate(exactCurrentLocation)
+      ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
+      : null;
+    const routeStops = [originCoordinate];
+    if (currentCoordinate &&
+        (currentCoordinate[0] !== originCoordinate[0] || currentCoordinate[1] !== originCoordinate[1]) &&
+        (currentCoordinate[0] !== destinationCoordinate[0] || currentCoordinate[1] !== destinationCoordinate[1])) {
+      routeStops.push(currentCoordinate);
+    }
+    routeStops.push(destinationCoordinate);
+    const coordinates = await routeCoordinates(routeStops, message);
+    if (routeMapInstance !== map) return;
+    const fallbackProgress = hasProgress
+      ? progressPercent
+      : Number.isFinite(inferredProgress) ? inferredProgress : 0;
+    const split = !isValidCoordinate(exactCurrentLocation)
+      ? splitRoute(coordinates, null, fallbackProgress)
       : splitRoute(coordinates, exactCurrentLocation, routeProgress);
     if (split.covered.length > 1) {
       L.polyline(split.covered, { color: '#EF4444', weight: 6, opacity: .96, lineCap: 'round', lineJoin: 'round' }).addTo(map);
@@ -332,18 +368,14 @@ function initializeRouteMap(shipment, events) {
       .bindTooltip(`Destination: ${shipment.destination.city}`).addTo(map);
     const carIcon = L.divIcon({
       className: 'tracking-car-marker',
-      html: '<span class="tracking-car-glow"></span><span class="tracking-car-symbol" aria-hidden="true">🚗</span>',
+      html: '<span class="tracking-car-glow"></span><span class="tracking-car-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="m5 11 1.5-5h11L19 11l1.5 2v5h-2v-2H5.5v2h-2v-5L5 11Z"></path><path d="M6.5 11h11M7 14h.01M17 14h.01"></path></svg></span>',
       iconSize: [42, 42],
       iconAnchor: [21, 21]
     });
     let carPosition = null;
-    if (hasEnteredCurrentLocation) {
-      if (isValidCoordinate(exactCurrentLocation)) {
-        carPosition = [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)];
-      }
-    } else {
-      carPosition = split.current;
-    }
+    carPosition = isValidCoordinate(exactCurrentLocation)
+      ? [Number(exactCurrentLocation.latitude), Number(exactCurrentLocation.longitude)]
+      : split.current;
     if (carPosition) {
       L.marker(carPosition, { icon: carIcon, keyboard: true, title: 'Current shipment position' })
         .bindTooltip(`Current shipment position: ${currentLocationLabel}`)
@@ -356,7 +388,7 @@ function initializeRouteMap(shipment, events) {
       map.invalidateSize({ pan: false });
       map.fitBounds(routeBounds.pad(.14), { maxZoom: 18, padding: [24, 24] });
     }, 0);
-  }).catch(error => {
+  })().catch(error => {
     if (routeMapInstance !== map) return;
     message.textContent = `Unable to load route geometry: ${error.message}`;
     map.fitBounds(L.latLngBounds(stopCoordinates).pad(.14), { maxZoom: 18, padding: [24, 24] });

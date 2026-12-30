@@ -6,6 +6,7 @@ const Admin = require('../models/Admin');
 const Shipment = require('../models/Shipment');
 const LiveConfirmation = require('../models/LiveConfirmation');
 const SupportMessage = require('../models/SupportMessage');
+const ProofPhoto = require('../models/ProofPhoto');
 const requireAdmin = require('../middleware/requireAdmin');
 
 const router = express.Router();
@@ -37,13 +38,16 @@ const SHIPMENT_FIELDS = [
   'service',
   'weight',
   'pieces',
+  'description',
   'status',
   'currentLocation',
   'progressPercent',
   'estimatedDelivery',
   'actualDelivery',
-  'notes'
+  'notes',
+  'clientNotes'
 ];
+const MAX_PROOF_PHOTO_BYTES = 500 * 1024;
 
 function cookieMaxAge(expiresIn) {
   const match = /^(\d+(?:\.\d+)?)(s|m|h|d|w)$/.exec(expiresIn);
@@ -69,6 +73,8 @@ function publicShipment(shipment, confirmation) {
     service: data.service,
     weight: data.weight,
     pieces: data.pieces,
+    description: data.description,
+    clientNotes: data.clientNotes,
     status: data.status,
     currentLocation: data.currentLocation,
     progressPercent: data.progressPercent,
@@ -156,8 +162,34 @@ router.get('/track/:trackingNumber', async (req, res, next) => {
     if (!shipment) {
       return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
     }
-    const confirmation = await LiveConfirmation.findOne({ shipment: shipment._id }).lean();
-    return res.json(publicShipment(shipment, confirmation));
+    const [confirmation, proofPhotos] = await Promise.all([
+      LiveConfirmation.findOne({ shipment: shipment._id }).lean(),
+      proofPhotoMetadata(shipment._id)
+    ]);
+    return res.json({ ...publicShipment(shipment, confirmation), proofPhotos });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/track/:trackingNumber/proof-photos/:photoId', async (req, res, next) => {
+  try {
+    const trackingNumber = req.params.trackingNumber.trim().toUpperCase();
+    const shipment = await Shipment.findOne({ trackingNumber }).select('_id');
+    if (!shipment) {
+      return res.status(404).json({ message: 'We could not find a shipment with that tracking number.' });
+    }
+    const photo = await ProofPhoto.findOne({ _id: req.params.photoId, shipment: shipment._id });
+    if (!photo) {
+      return res.status(404).json({ message: 'Proof photo not found.' });
+    }
+    res.set({
+      'Content-Type': 'image/jpeg',
+      'Content-Disposition': `inline; filename="${photo.originalName}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'public, max-age=3600'
+    });
+    return res.send(photo.data);
   } catch (error) {
     return next(error);
   }
@@ -400,13 +432,56 @@ router.post('/admin/shipments', async (req, res, next) => {
 
 router.get('/admin/shipments/:id', async (req, res, next) => {
   try {
-    const shipment = await Shipment.findById(req.params.id);
+    const shipment = await Shipment.findById(req.params.id).lean();
     if (!shipment) {
       return res.status(404).json({ message: 'Shipment not found.' });
     }
-    res.json({ shipment });
+    const proofPhotos = await proofPhotoMetadata(shipment._id);
+    res.json({ shipment: { ...shipment, proofPhotos } });
   } catch (error) {
     next(error);
+  }
+});
+
+router.post('/admin/shipments/:id/proof-photos', express.raw({ type: 'image/jpeg', limit: MAX_PROOF_PHOTO_BYTES }), async (req, res, next) => {
+  try {
+    if (!Buffer.isBuffer(req.body) || req.body.length < 4 ||
+        req.body.length > MAX_PROOF_PHOTO_BYTES ||
+        req.body[0] !== 0xff || req.body[1] !== 0xd8 ||
+        req.body[req.body.length - 2] !== 0xff || req.body[req.body.length - 1] !== 0xd9) {
+      return res.status(400).json({ message: 'Upload a valid JPEG image no larger than 500 KB.' });
+    }
+    const shipment = await Shipment.findById(req.params.id).select('_id');
+    if (!shipment) {
+      return res.status(404).json({ message: 'Shipment not found.' });
+    }
+    const requestedName = String(req.get('X-File-Name') || 'package-proof.jpg');
+    const originalName = requestedName.split(/[\\/]/).pop().replace(/[^\w.-]/g, '_').slice(0, 160) || 'package-proof.jpg';
+    const photo = await ProofPhoto.create({
+      shipment: shipment._id,
+      originalName,
+      data: req.body
+    });
+    return res.status(201).json({
+      proofPhoto: { id: photo._id, originalName: photo.originalName, createdAt: photo.createdAt }
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.delete('/admin/shipments/:id/proof-photos/:photoId', async (req, res, next) => {
+  try {
+    const photo = await ProofPhoto.findOneAndDelete({
+      _id: req.params.photoId,
+      shipment: req.params.id
+    });
+    if (!photo) {
+      return res.status(404).json({ message: 'Proof photo not found.' });
+    }
+    return res.json({ message: 'Proof photo deleted.' });
+  } catch (error) {
+    return next(error);
   }
 });
 
@@ -477,13 +552,14 @@ router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
     if (Number.isNaN(checkpointTime.getTime())) {
       return res.status(400).json({ message: 'Enter a valid checkpoint date and time.' });
     }
+    const checkpointCoordinates = await geocodeLocation({ city: location });
     shipment.checkpoints.push({
       location,
       description,
       status,
       timestamp: checkpointTime,
-      latitude: req.body.latitude ?? null,
-      longitude: req.body.longitude ?? null
+      latitude: checkpointCoordinates?.latitude ?? null,
+      longitude: checkpointCoordinates?.longitude ?? null
     });
     const latestCheckpoint = shipment.checkpoints.reduce((latest, checkpoint) =>
       !latest || checkpoint.timestamp > latest.timestamp ? checkpoint : latest, null);
@@ -505,10 +581,18 @@ router.delete('/admin/shipments/:id', async (req, res, next) => {
     }
     await LiveConfirmation.deleteOne({ shipment: shipment._id });
     await SupportMessage.deleteMany({ shipment: shipment._id });
+    await ProofPhoto.deleteMany({ shipment: shipment._id });
     res.json({ message: 'Shipment deleted.' });
   } catch (error) {
     next(error);
   }
+});
+
+router.use((error, req, res, next) => {
+  if (error.type === 'entity.too.large' && req.path.includes('/proof-photos')) {
+    return res.status(413).json({ message: 'Proof photos must be no larger than 500 KB.' });
+  }
+  return next(error);
 });
 
 function pick(source, keys) {
@@ -532,6 +616,15 @@ function publicSupportMessage(message) {
     message: message.message,
     createdAt: message.createdAt
   };
+}
+
+async function proofPhotoMetadata(shipmentId) {
+  const photos = await ProofPhoto.find({ shipment: shipmentId }).select('_id originalName createdAt').sort({ createdAt: 1 }).lean();
+  return photos.map(photo => ({
+    id: photo._id,
+    originalName: photo.originalName,
+    createdAt: photo.createdAt
+  }));
 }
 
 function locationText(place) {
@@ -623,6 +716,10 @@ async function resolvePlaceCoordinates(place, previousPlace) {
     return merged;
   }
 
+  if (locationChanged) {
+    place.latitude = null;
+    place.longitude = null;
+  }
   const resolved = await geocodeLocation(merged);
   if (resolved) {
     place.latitude = resolved.latitude;

@@ -76,6 +76,7 @@ const shipmentSchema = new mongoose.Schema(
     service: { type: String, trim: true, maxlength: 80, default: 'International priority' },
     weight: { type: Number, min: 0, default: 0 },
     pieces: { type: Number, min: 1, default: 1 },
+    description: { type: String, trim: true, maxlength: 2000, default: '' },
     status: {
       type: String,
       enum: [...shipmentStatuses, ...legacyStatuses],
@@ -86,6 +87,7 @@ const shipmentSchema = new mongoose.Schema(
     estimatedDelivery: { type: Date, default: null },
     actualDelivery: { type: Date, default: null },
     notes: { type: String, trim: true, maxlength: 2000, default: '' },
+    clientNotes: { type: String, trim: true, maxlength: 2000, default: '' },
     checkpoints: { type: [checkpointSchema], default: [] }
   },
   { timestamps: true }

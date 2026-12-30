@@ -9,6 +9,8 @@ let shipmentsCache = [];
 let supportThreadsCache = [];
 let activeSupportTrackingNumber = null;
 let supportPollTimer;
+let pendingProofPhotos = [];
+let activeProofShipment = null;
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const dateShort = value => value ? new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
@@ -132,6 +134,8 @@ function setView(view) {
 function openShipmentForm(shipment) {
   const form = document.querySelector('#shipment-form');
   form.reset();
+  clearPendingProofPhotos();
+  activeProofShipment = shipment || null;
   const statusSelect = form.elements.status;
   statusSelect.querySelector('[data-legacy-status]')?.remove();
   if (shipment?.status && !Array.from(statusSelect.options).some(option => option.value === shipment.status)) {
@@ -149,29 +153,119 @@ function openShipmentForm(shipment) {
   form.elements.originCity.value = shipment?.origin?.city || '';
   form.elements.originCountry.value = shipment?.origin?.country || '';
   form.elements.originAddress.value = shipment?.origin?.address || '';
-  form.elements.originLatitude.value = shipment?.origin?.latitude ?? '';
-  form.elements.originLongitude.value = shipment?.origin?.longitude ?? '';
   form.elements.destinationCity.value = shipment?.destination?.city || '';
   form.elements.destinationCountry.value = shipment?.destination?.country || '';
   form.elements.destinationAddress.value = shipment?.destination?.address || '';
-  form.elements.destinationLatitude.value = shipment?.destination?.latitude ?? '';
-  form.elements.destinationLongitude.value = shipment?.destination?.longitude ?? '';
   form.elements.status.value = shipment?.status || 'Pending';
   form.elements.currentLocationCity.value = shipment?.currentLocation?.city || '';
   form.elements.currentLocationCountry.value = shipment?.currentLocation?.country || '';
-  form.elements.currentLocationLatitude.value = shipment?.currentLocation?.latitude ?? '';
-  form.elements.currentLocationLongitude.value = shipment?.currentLocation?.longitude ?? '';
   form.elements.progressPercent.value = shipment?.progressPercent ?? '';
   form.elements.service.value = shipment?.service || 'International priority';
   form.elements.weight.value = shipment?.weight ?? 0;
   form.elements.pieces.value = shipment?.pieces ?? 1;
+  form.elements.description.value = shipment?.description || '';
   form.elements.estimatedDelivery.value = shipment?.estimatedDelivery ? new Date(shipment.estimatedDelivery).toISOString().slice(0, 10) : '';
   form.elements.notes.value = shipment?.notes || '';
+  form.elements.clientNotes.value = shipment?.clientNotes || '';
+  renderProofGallery(document.querySelector('#shipment-proof-photos'), shipment, true);
   document.querySelector('#modal-title').textContent = shipment ? 'Edit shipment' : 'Create shipment';
   document.querySelector('#save-shipment-button').innerHTML = shipment ? 'Save changes <i data-lucide="arrow-right"></i>' : 'Save shipment <i data-lucide="arrow-right"></i>';
   document.querySelector('#shipment-error').textContent = '';
   document.querySelector('#shipment-modal').classList.remove('hidden');
   renderIcons();
+}
+
+function proofPhotoUrl(shipment, photo) {
+  return `/api/track/${encodeURIComponent(shipment.trackingNumber)}/proof-photos/${encodeURIComponent(photo.id || photo._id)}`;
+}
+
+function renderProofGallery(container, shipment, deferredUpload) {
+  if (!container) return;
+  const photos = shipment?.proofPhotos || [];
+  const existing = photos.map(photo => `
+    <article class="proof-photo-card">
+      <img src="${escapeHTML(proofPhotoUrl(shipment, photo))}" alt="Package proof photo" loading="lazy">
+      <div><span>${escapeHTML(photo.originalName || 'Package proof')}</span><button type="button" class="proof-photo-delete" data-proof-delete="${escapeHTML(photo.id || photo._id)}" data-proof-shipment="${escapeHTML(shipment._id)}">Delete</button></div>
+    </article>`).join('');
+  const pending = deferredUpload ? pendingProofPhotos.map((photo, index) => `
+    <article class="proof-photo-card proof-photo-pending">
+      <img src="${escapeHTML(photo.previewUrl)}" alt="Selected package proof photo preview">
+      <div><span>${escapeHTML(photo.name)}</span><button type="button" class="proof-photo-delete" data-proof-remove="${index}">Remove</button></div>
+    </article>`).join('') : '';
+  const picker = deferredUpload ? '' : `
+    <label class="proof-photo-picker">Add package photos <span class="optional">Images are resized before saving</span>
+      <input type="file" data-proof-input="instant" data-proof-shipment="${escapeHTML(shipment._id)}" accept="image/*" multiple>
+    </label>`;
+  container.innerHTML = `${picker}<div class="proof-photo-list">${existing}${pending}</div>${!existing && !pending ? '<p class="empty-copy">No proof photos have been added.</p>' : ''}`;
+}
+
+function clearPendingProofPhotos() {
+  pendingProofPhotos.forEach(photo => URL.revokeObjectURL(photo.previewUrl));
+  pendingProofPhotos = [];
+}
+
+async function prepareProofPhoto(file) {
+  const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
+  if (!allowedTypes.includes(file.type)) {
+    throw new Error(`${file.name} is not a supported image type.`);
+  }
+  if (!file.size || file.size > 10 * 1024 * 1024) {
+    throw new Error(`${file.name} must be smaller than 10 MB.`);
+  }
+  const bitmap = await createImageBitmap(file);
+  if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40000000) {
+    bitmap.close();
+    throw new Error(`${file.name} has dimensions that are too large to process.`);
+  }
+  const canvas = document.createElement('canvas');
+  let scale = Math.min(1, 1200 / bitmap.width);
+  let result = null;
+  for (let resize = 0; resize < 7 && !result; resize += 1) {
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.84, 0.76, 0.68, 0.6]) {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob && blob.size <= 500 * 1024) {
+        result = blob;
+        break;
+      }
+    }
+    scale *= 0.85;
+  }
+  bitmap.close();
+  canvas.width = 0;
+  canvas.height = 0;
+  if (!result) {
+    throw new Error(`${file.name} could not be compressed below 500 KB.`);
+  }
+  return {
+    blob: result,
+    name: `${file.name.replace(/\.[^.]+$/, '').slice(0, 140) || 'package-proof'}.jpg`,
+    previewUrl: URL.createObjectURL(result)
+  };
+}
+
+async function uploadProofPhoto(shipmentId, photo) {
+  const response = await fetch(`/api/admin/shipments/${encodeURIComponent(shipmentId)}/proof-photos`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'image/jpeg', 'X-File-Name': photo.name.replace(/[^\w.-]/g, '_') },
+    body: photo.blob
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message || 'The proof photo could not be uploaded.');
+  return data.proofPhoto;
+}
+
+async function uploadPendingProofPhotos(shipmentId) {
+  while (pendingProofPhotos.length) {
+    const photo = pendingProofPhotos[0];
+    await uploadProofPhoto(shipmentId, photo);
+    URL.revokeObjectURL(photo.previewUrl);
+    pendingProofPhotos.shift();
+  }
 }
 
 function renderSupportThreads() {
@@ -258,9 +352,12 @@ async function openDetail(id) {
         <div><span>Recipient</span><strong>${escapeHTML(shipment.recipientName || '—')}</strong></div>
         <div><span>Estimated delivery</span><strong>${escapeHTML(dateShort(shipment.estimatedDelivery))}</strong></div>
       </div>
+      <div class="detail-section-title">PACKAGE PROOF PHOTOS</div>
+      <div class="proof-photo-gallery" id="detail-proof-photos"></div>
       <div class="detail-section-title">MANUAL CHECKPOINT HISTORY</div>
       ${events.length ? events.map(event => `<div class="checkpoint-row"><strong>${escapeHTML(event.status)} · ${escapeHTML(event.location)}</strong><p>${escapeHTML(event.description)}</p><small>${escapeHTML(dateTime(event.timestamp))}</small></div>`).join('') : '<p class="empty-copy">No checkpoint updates have been added.</p>'}
       <div class="detail-actions"><button class="button button-navy" data-checkpoint="${shipment._id}"><i data-lucide="plus"></i> Add checkpoint</button><button class="button button-quiet" data-edit="${shipment._id}"><i data-lucide="pencil"></i> Edit details</button><button class="button button-quiet" data-delete="${shipment._id}"><i data-lucide="trash-2"></i> Delete</button></div>`;
+    renderProofGallery(document.querySelector('#detail-proof-photos'), shipment, false);
     document.querySelector('#detail-modal').classList.remove('hidden');
     renderIcons();
   } catch (error) {
@@ -315,9 +412,16 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
 document.querySelectorAll('.side-link').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
 document.querySelectorAll('[data-view="shipments"]').forEach(button => button.addEventListener('click', () => setView('shipments')));
 document.querySelectorAll('#new-shipment-button,[data-create]').forEach(button => button.addEventListener('click', () => openShipmentForm()));
-document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('.modal-backdrop').classList.add('hidden')));
+document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => {
+  const backdrop = button.closest('.modal-backdrop');
+  backdrop.classList.add('hidden');
+  if (backdrop.id === 'shipment-modal') clearPendingProofPhotos();
+}));
 document.querySelectorAll('.modal-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
-  if (event.target === backdrop) backdrop.classList.add('hidden');
+  if (event.target === backdrop) {
+    backdrop.classList.add('hidden');
+    if (backdrop.id === 'shipment-modal') clearPendingProofPhotos();
+  }
 }));
 
 document.querySelector('#shipment-form').addEventListener('submit', async event => {
@@ -333,44 +437,51 @@ document.querySelector('#shipment-form').addEventListener('submit', async event 
     origin: {
       city: data.get('originCity'),
       country: data.get('originCountry'),
-      address: data.get('originAddress'),
-      latitude: optionalNumber(data.get('originLatitude')),
-      longitude: optionalNumber(data.get('originLongitude'))
+      address: data.get('originAddress')
     },
     destination: {
       city: data.get('destinationCity'),
       country: data.get('destinationCountry'),
-      address: data.get('destinationAddress'),
-      latitude: optionalNumber(data.get('destinationLatitude')),
-      longitude: optionalNumber(data.get('destinationLongitude'))
+      address: data.get('destinationAddress')
     },
     service: data.get('service'),
     weight: Number(data.get('weight')),
     pieces: Number(data.get('pieces')),
+    description: data.get('description'),
     status: data.get('status'),
     currentLocation: {
       city: data.get('currentLocationCity'),
-      country: data.get('currentLocationCountry'),
-      latitude: optionalNumber(data.get('currentLocationLatitude')),
-      longitude: optionalNumber(data.get('currentLocationLongitude'))
+      country: data.get('currentLocationCountry')
     },
     progressPercent: optionalNumber(data.get('progressPercent')),
     estimatedDelivery: data.get('estimatedDelivery') || null,
-    notes: data.get('notes')
+    notes: data.get('notes'),
+    clientNotes: data.get('clientNotes')
   };
   if (!body.trackingNumber) delete body.trackingNumber;
   const button = document.querySelector('#save-shipment-button');
   button.disabled = true;
   try {
-    await request(id ? `/api/admin/shipments/${id}` : '/api/admin/shipments', {
+    const result = await request(id ? `/api/admin/shipments/${id}` : '/api/admin/shipments', {
       method: id ? 'PATCH' : 'POST',
       body: JSON.stringify(body)
     });
+    const shipmentId = result.shipment._id;
+    form.elements.id.value = shipmentId;
+    activeProofShipment = result.shipment;
+    try {
+      await uploadPendingProofPhotos(shipmentId);
+    } catch (error) {
+      document.querySelector('#shipment-error').textContent = `Shipment saved, but a proof photo could not be uploaded: ${error.message}`;
+      await refreshData();
+      return;
+    }
     document.querySelector('#shipment-modal').classList.add('hidden');
+    clearPendingProofPhotos();
     showToast(id ? 'Shipment details saved.' : 'Shipment created.');
     await refreshData();
     if (id && !adminShell.classList.contains('hidden')) {
-      await openDetail(id);
+      await openDetail(shipmentId);
     }
   } catch (error) {
     document.querySelector('#shipment-error').textContent = error.message;
@@ -387,8 +498,6 @@ document.querySelector('#checkpoint-form').addEventListener('submit', async even
     location: data.get('location').trim(),
     description: data.get('description').trim(),
     status: data.get('status'),
-    latitude: optionalNumber(data.get('latitude')),
-    longitude: optionalNumber(data.get('longitude')),
     timestamp: data.get('timestamp') ? new Date(data.get('timestamp')).toISOString() : undefined
   };
   try {
@@ -417,25 +526,83 @@ document.querySelector('#shipment-search').addEventListener('input', event => {
   renderShipments(filtered);
 });
 
+document.addEventListener('change', async event => {
+  const input = event.target.closest('[data-proof-input]');
+  if (!input || !input.files.length) return;
+  const files = Array.from(input.files);
+  input.value = '';
+  if (input.dataset.proofInput === 'deferred') {
+    try {
+      for (const file of files) pendingProofPhotos.push(await prepareProofPhoto(file));
+      renderProofGallery(document.querySelector('#shipment-proof-photos'), activeProofShipment, true);
+      document.querySelector('#shipment-error').textContent = '';
+    } catch (error) {
+      renderProofGallery(document.querySelector('#shipment-proof-photos'), activeProofShipment, true);
+      document.querySelector('#shipment-error').textContent = error.message;
+    }
+    return;
+  }
+
+  const shipmentId = input.dataset.proofShipment;
+  try {
+    for (const file of files) {
+      const photo = await prepareProofPhoto(file);
+      try {
+        await uploadProofPhoto(shipmentId, photo);
+      } finally {
+        URL.revokeObjectURL(photo.previewUrl);
+      }
+    }
+    showToast('Package proof photo(s) saved.');
+  } catch (error) {
+    showToast(error.message, true);
+  }
+  await openDetail(shipmentId);
+});
+
 document.addEventListener('click', async event => {
   const detail = event.target.closest('[data-detail]');
   const checkpoint = event.target.closest('[data-checkpoint]');
   const edit = event.target.closest('[data-edit]');
   const deleteButton = event.target.closest('[data-delete]');
+  const proofDelete = event.target.closest('[data-proof-delete]');
+  const pendingRemove = event.target.closest('[data-proof-remove]');
   const supportThread = event.target.closest('[data-support-thread]');
   if (detail) openDetail(detail.dataset.detail);
   if (checkpoint) openCheckpointForm(checkpoint.dataset.checkpoint);
   if (supportThread) openSupportThread(supportThread.dataset.supportThread);
+  if (pendingRemove) {
+    const [photo] = pendingProofPhotos.splice(Number(pendingRemove.dataset.proofRemove), 1);
+    if (photo) URL.revokeObjectURL(photo.previewUrl);
+    renderProofGallery(document.querySelector('#shipment-proof-photos'), activeProofShipment, true);
+  }
+  if (proofDelete) {
+    try {
+      await request(`/api/admin/shipments/${encodeURIComponent(proofDelete.dataset.proofShipment)}/proof-photos/${encodeURIComponent(proofDelete.dataset.proofDelete)}`, { method: 'DELETE' });
+      if (document.querySelector('#shipment-modal').classList.contains('hidden')) {
+        await openDetail(proofDelete.dataset.proofShipment);
+      } else {
+        const { shipment } = await request(`/api/admin/shipments/${encodeURIComponent(proofDelete.dataset.proofShipment)}`);
+        activeProofShipment = shipment;
+        renderProofGallery(document.querySelector('#shipment-proof-photos'), shipment, true);
+        showToast('Package proof photo deleted.');
+      }
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  }
   if (edit) {
-    const shipment = shipmentsCache.find(item => item._id === edit.dataset.edit);
-    if (shipment) {
+    try {
+      const { shipment } = await request(`/api/admin/shipments/${encodeURIComponent(edit.dataset.edit)}`);
       document.querySelector('#detail-modal').classList.add('hidden');
       openShipmentForm(shipment);
+    } catch (error) {
+      showToast(error.message, true);
     }
   }
   if (deleteButton) {
     const id = deleteButton.dataset.delete;
-    if (!confirm('Delete this shipment and its checkpoint history? This cannot be undone.')) return;
+    if (!confirm('Delete this shipment, its checkpoint history, and proof photos? This cannot be undone.')) return;
     try {
       await request(`/api/admin/shipments/${id}`, { method: 'DELETE' });
       document.querySelector('#detail-modal').classList.add('hidden');
