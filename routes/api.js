@@ -567,7 +567,7 @@ router.post('/admin/shipments/:id/checkpoints', async (req, res, next) => {
     if (latestCheckpoint && latestCheckpoint.location) {
       shipment.currentLocation = {
         city: latestCheckpoint.location,
-        country: shipment.destination?.country || shipment.currentLocation?.country || '',
+        country: shipment.currentLocation?.country || '',
         latitude: latestCheckpoint.latitude,
         longitude: latestCheckpoint.longitude
       };
@@ -752,7 +752,7 @@ async function resolveShipmentMapCoordinates(shipment) {
     if (!hasCompleteCoordinatePair(checkpoint) && checkpoint.location) {
       const resolvedCheckpoint = await geocodeLocation({
         city: checkpoint.location,
-        country: shipment.destination?.country || shipment.origin?.country || ''
+        country: shipment.currentLocation?.country || ''
       });
       if (resolvedCheckpoint) {
         checkpoint.latitude = resolvedCheckpoint.latitude;
@@ -764,18 +764,18 @@ async function resolveShipmentMapCoordinates(shipment) {
 
   const latestCheckpoint = checkpoints[0] || null;
   let currentPlace = null;
-  if (latestCheckpoint?.location) {
-    currentPlace = {
-      city: latestCheckpoint.location,
-      country: shipment.destination?.country || shipment.origin?.country || '',
-      latitude: latestCheckpoint.latitude,
-      longitude: latestCheckpoint.longitude
-    };
-  } else if (String(shipment.currentLocation?.city || '').trim() ||
-             String(shipment.currentLocation?.country || '').trim()) {
+  if (String(shipment.currentLocation?.city || '').trim() ||
+      String(shipment.currentLocation?.country || '').trim()) {
     currentPlace = shipment.currentLocation.toObject
       ? shipment.currentLocation.toObject()
       : { ...shipment.currentLocation };
+  } else if (latestCheckpoint?.location) {
+    currentPlace = {
+      city: latestCheckpoint.location,
+      country: '',
+      latitude: latestCheckpoint.latitude,
+      longitude: latestCheckpoint.longitude
+    };
   } else if (shipment.status === 'Pending') {
     currentPlace = {
       city: shipment.origin.city,
